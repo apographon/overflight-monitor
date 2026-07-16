@@ -111,7 +111,7 @@ Flugzeuge in hörbarem Abstand über einem **konfigurierbaren Standort** erkenne
 
 | Datei | Rolle |
 |-------|--------|
-| [readme.md](./readme.md) | Einstieg, Struktur |
+| [README.md](./README.md) | Einstieg, Struktur |
 | **projektstatus.md** | **Dieses Dokument – Stand & ToDos** |
 | [anforderungen.md](./anforderungen.md) | Was das System können soll (F-xx) |
 | [technikkonzept.md](./technikkonzept.md) | Architektur |

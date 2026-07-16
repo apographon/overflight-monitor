@@ -82,7 +82,7 @@ scp -r appdaemon/ root@homeassistant.local:/config/
 ssh root@homeassistant.local "ls -la /config/appdaemon/"
 ```
 
-Erwartete Dateien: `install.sh`, `apps.yaml.example`, `apps/`, `readme.md`
+Erwartete Dateien: `install.sh`, `apps.yaml.example`, `apps/`, `README.md`
 
 ### Variante B – Samba / Netzlaufwerk
 
