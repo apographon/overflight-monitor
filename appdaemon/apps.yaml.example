@@ -1,0 +1,33 @@
+---
+# In /config/appdaemon/apps.yaml einfügen oder per include einbinden.
+#
+# OpenSky-Secrets besser in /config/secrets.yaml und hier mit !secret referenzieren.
+# Standort + Referenzflughafen in poc/config.json (nicht hier).
+
+overflight_monitor:
+  module: overflight_monitor.overflight_monitor
+  class: OverflightMonitor
+  project_dir: /config/appdaemon/apps/overflight_monitor
+  app_dir: /config/appdaemon/apps/overflight_monitor
+  config: /config/appdaemon/apps/overflight_monitor/poc/config.json
+  poll_interval: 15
+  display_name: Overflight Monitor
+  entity_prefix: sensor.overflight_monitor
+  # notify.mobile_app_<dein_gerät> oder notify.persistent_notification
+  notify_service: notify.mobile_app
+  opensky_client_id: !secret opensky_client_id
+  opensky_client_secret: !secret opensky_client_secret
+  paths:
+    database: data/overflights.txt
+    email_log: data/emails.log
+    error_log: data/errors.log
+
+# Legacy PoingAir (bestehende HA-Installationen mit sensor.poingair_*):
+# poingair:
+#   module: poingair.poingair
+#   class: PoingAir
+#   project_dir: /config/appdaemon/apps/poingair
+#   app_dir: /config/appdaemon/apps/poingair
+#   config: /config/appdaemon/apps/poingair/poc/config.json
+#   entity_prefix: sensor.poingair
+#   ...
