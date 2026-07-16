@@ -2,7 +2,7 @@
 
 24/7-Betrieb auf Home Assistant OS via [AppDaemon](https://github.com/hassio-addons/addon-appdaemon).
 
-> Install: [INSTALLATION-APPDAEMON.md](../INSTALLATION-APPDAEMON.md) · Status/ToDos: [PROJEKTSTATUS.md](../PROJEKTSTATUS.md)
+> Install: [installation-appdaemon.md](../installation-appdaemon.md) · Status/ToDos: [projektstatus.md](../projektstatus.md)
 
 ## Status
 
@@ -47,4 +47,4 @@ appdaemon/
 2. Actionable Notification „Zu laut“ / „OK“  
 3. Optional: SMTP-E-Mail  
 
-Details: [PROJEKTSTATUS.md](../PROJEKTSTATUS.md)
+Details: [projektstatus.md](../projektstatus.md)

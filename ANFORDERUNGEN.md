@@ -3,7 +3,7 @@
 **Stand:** 16.07.2026  
 **Projekt:** Überflug-Erkennung in hörbarem Abstand über einem konfigurierbaren Standort  
 **Zielplattform:** Home Assistant  
-**Umsetzungsstand:** siehe [PROJEKTSTATUS.md](./PROJEKTSTATUS.md)
+**Umsetzungsstand:** siehe [projektstatus.md](./projektstatus.md)
 
 > Historischer Referenzfall: Poing / EDDM. Der Code ist standortunabhängig (`location`, `reference_airport` in der Config).
 
@@ -82,7 +82,7 @@ Mindestfelder u. a.: Zeit, Route, Geschwindigkeit, Höhe, Typ, optional E-Mail-F
 
 ## 4. Offene Punkte
 
-Aktuelle ToDo-Liste: **[PROJEKTSTATUS.md §4](./PROJEKTSTATUS.md)**.
+Aktuelle ToDo-Liste: **[projektstatus.md §4](./projektstatus.md)**.
 
 Kurz:
 - Companion-Push + „Zu laut“/„OK“
@@ -94,4 +94,4 @@ Kurz:
 
 ## 5. Kurzfassung
 
-> Überflüge erkennen und in HA führen. **Live:** Erkennung, Archiv, Dashboard, Alert-Logik. **Offen:** Push-Notifications, Feedback-Kalibrierung, echter E-Mail-Versand. Details: [PROJEKTSTATUS.md](./PROJEKTSTATUS.md).
+> Überflüge erkennen und in HA führen. **Live:** Erkennung, Archiv, Dashboard, Alert-Logik. **Offen:** Push-Notifications, Feedback-Kalibrierung, echter E-Mail-Versand. Details: [projektstatus.md](./projektstatus.md).

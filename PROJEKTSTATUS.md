@@ -23,7 +23,7 @@ Flugzeuge in hörbarem Abstand über einem **konfigurierbaren Standort** erkenne
 
 | Phase | Status | Beschreibung |
 |-------|--------|--------------|
-| Anforderungen | ✅ | [ANFORDERUNGEN.md](./ANFORDERUNGEN.md) |
+| Anforderungen | ✅ | [anforderungen.md](./anforderungen.md) |
 | Datenquellen / Technikkonzept | ✅ | Analyse + Konzept |
 | Engine + AppDaemon auf HA | ✅ **live** | 24/7 Poll, Sensoren, Archiv, Dashboard `poing-air` |
 | Generik / Rename | ✅ | Kein hart codierter Ort; Secrets gitignored |
@@ -111,12 +111,12 @@ Flugzeuge in hörbarem Abstand über einem **konfigurierbaren Standort** erkenne
 
 | Datei | Rolle |
 |-------|--------|
-| [README.md](./README.md) | Einstieg, Struktur |
-| **PROJEKTSTATUS.md** | **Dieses Dokument – Stand & ToDos** |
-| [ANFORDERUNGEN.md](./ANFORDERUNGEN.md) | Was das System können soll (F-xx) |
-| [TECHNIKKONZEPT.md](./TECHNIKKONZEPT.md) | Architektur |
-| [INSTALLATION-APPDAEMON.md](./INSTALLATION-APPDAEMON.md) | HA installieren |
-| [appdaemon/README.md](./appdaemon/README.md) | AppDaemon-Kurzübersicht |
+| [readme.md](./readme.md) | Einstieg, Struktur |
+| **projektstatus.md** | **Dieses Dokument – Stand & ToDos** |
+| [anforderungen.md](./anforderungen.md) | Was das System können soll (F-xx) |
+| [technikkonzept.md](./technikkonzept.md) | Architektur |
+| [installation-appdaemon.md](./installation-appdaemon.md) | HA installieren |
+| [appdaemon/readme.md](./appdaemon/readme.md) | AppDaemon-Kurzübersicht |
 
 ---
 

@@ -1,10 +1,10 @@
 # Overflight Monitor – Home Assistant Integrationsoptionen
 
 **Stand:** 16.07.2026  
-**Bezug:** [ANFORDERUNGEN.md](./ANFORDERUNGEN.md) · [TECHNIKKONZEPT.md](./TECHNIKKONZEPT.md) · [AppDaemon](./appdaemon/)
+**Bezug:** [anforderungen.md](./anforderungen.md) · [technikkonzept.md](./technikkonzept.md) · [AppDaemon](./appdaemon/)
 
 Historischer Vergleich der HA-Wege. **Aktuell umgesetzt und empfohlen für den Betrieb: AppDaemon.**  
-Native Custom Integration bleibt optional langfristig – siehe [PROJEKTSTATUS.md](./PROJEKTSTATUS.md).
+Native Custom Integration bleibt optional langfristig – siehe [projektstatus.md](./projektstatus.md).
 
 > **Hinweis (früher):** Native Integration war der bevorzugte Vorschlag. **Entscheidung praktisiert:** AppDaemon live; Native = optional später.
 

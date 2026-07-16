@@ -1,0 +1,12 @@
+---
+description: Always use lowercase filenames unless the user says otherwise
+alwaysApply: true
+---
+
+# Lowercase filenames
+
+- **Always** create and rename files with **lowercase** names (including extensions), e.g. `readme.md`, `projektstatus.md`, `installation-appdaemon.md`.
+- Prefer kebab-case for multi-word names: `ha-native-integration.md`, not `HA-NATIVE-INTEGRATION.md` or `HaNativeIntegration.md`.
+- Do **not** use ALL-CAPS or Title-Case filenames unless the user explicitly asks for an exception.
+- When renaming existing files, update all internal links and references in the same change.
+- This applies to docs, scripts, configs, and new source files in this project.

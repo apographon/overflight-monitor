@@ -2,7 +2,7 @@
 
 **Stand:** 16.07.2026  
 **Ziel:** Überflug-Monitor 24/7 auf Home Assistant (Poll alle 15 s, Sensoren, optional Push bei ALERT)  
-**Status/ToDos:** [PROJEKTSTATUS.md](./PROJEKTSTATUS.md)
+**Status/ToDos:** [projektstatus.md](./projektstatus.md)
 
 > Push und E-Mail sind **optional und teils noch ToDo**. Die App läuft auch ohne `notify_service`; Alerts erscheinen dann nur als Sensor/Event.
 
@@ -82,7 +82,7 @@ scp -r appdaemon/ root@homeassistant.local:/config/
 ssh root@homeassistant.local "ls -la /config/appdaemon/"
 ```
 
-Erwartete Dateien: `install.sh`, `apps.yaml.example`, `apps/`, `README.md`
+Erwartete Dateien: `install.sh`, `apps.yaml.example`, `apps/`, `readme.md`
 
 ### Variante B – Samba / Netzlaufwerk
 
@@ -437,6 +437,6 @@ Add-on aktualisieren, neu starten, Log prüfen. PoingAir-Dateien unter `/config/
 
 - Dashboard-Karte feintunen
 - Alert-Regeln in `config.json` nach Korridor-Kalibrierung anpassen
-- Langfristig: native HA-Integration (siehe [HA-NATIVE-INTEGRATION.md](./HA-NATIVE-INTEGRATION.md))
+- Langfristig: native HA-Integration (siehe [ha-native-integration.md](./ha-native-integration.md))
 
 Bei Fragen oder Problemen: AppDaemon-Log + `data/errors.log` sind die erste Anlaufstelle.

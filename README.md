@@ -16,7 +16,7 @@ Generischer **Überflug-Monitor für Home Assistant**: erkennt Flugzeuge in hör
 | **Lösung** | Automatische Erkennung (adsb.lol), Anreicherung (OpenSky), Persistenz + Dashboard in HA, Alarme bei Schwellenwerten. |
 | **Später** | Push mit Feedback „Zu laut“/„OK“ zur Kalibrierung; optional E-Mail. |
 
-Ausführlicher Status und ToDos: **[PROJEKTSTATUS.md](./PROJEKTSTATUS.md)**
+Ausführlicher Status und ToDos: **[projektstatus.md](./projektstatus.md)**
 
 ---
 
@@ -27,7 +27,7 @@ Ausführlicher Status und ToDos: **[PROJEKTSTATUS.md](./PROJEKTSTATUS.md)**
 bash /config/appdaemon/install.sh
 ```
 
-Details: [INSTALLATION-APPDAEMON.md](./INSTALLATION-APPDAEMON.md) · [appdaemon/README.md](./appdaemon/README.md)
+Details: [installation-appdaemon.md](./installation-appdaemon.md) · [appdaemon/readme.md](./appdaemon/readme.md)
 
 ---
 
@@ -47,14 +47,14 @@ Details: [INSTALLATION-APPDAEMON.md](./INSTALLATION-APPDAEMON.md) · [appdaemon/
 
 | Dokument | Inhalt |
 |----------|--------|
-| **[PROJEKTSTATUS.md](./PROJEKTSTATUS.md)** | **Stand, Entscheidungen, ToDos** |
-| [ANFORDERUNGEN.md](./ANFORDERUNGEN.md) | Funktionale Anforderungen (F-01 … F-25) |
-| [TECHNIKKONZEPT.md](./TECHNIKKONZEPT.md) | Architektur & Datenfluss |
-| [appdaemon/README.md](./appdaemon/README.md) | AppDaemon |
-| [INSTALLATION-APPDAEMON.md](./INSTALLATION-APPDAEMON.md) | HA Schritt für Schritt |
-| [DATENQUELLEN-ANALYSE.md](./DATENQUELLEN-ANALYSE.md) | adsb.lol / OpenSky (Hintergrund) |
-| [HA-INTEGRATION-OPTIONEN.md](./HA-INTEGRATION-OPTIONEN.md) | Integrationswege (Hintergrund) |
-| [HA-NATIVE-INTEGRATION.md](./HA-NATIVE-INTEGRATION.md) | Optionaler späterer Weg |
+| **[projektstatus.md](./projektstatus.md)** | **Stand, Entscheidungen, ToDos** |
+| [anforderungen.md](./anforderungen.md) | Funktionale Anforderungen (F-01 … F-25) |
+| [technikkonzept.md](./technikkonzept.md) | Architektur & Datenfluss |
+| [appdaemon/readme.md](./appdaemon/readme.md) | AppDaemon |
+| [installation-appdaemon.md](./installation-appdaemon.md) | HA Schritt für Schritt |
+| [datenquellen-analyse.md](./datenquellen-analyse.md) | adsb.lol / OpenSky (Hintergrund) |
+| [ha-integration-optionen.md](./ha-integration-optionen.md) | Integrationswege (Hintergrund) |
+| [ha-native-integration.md](./ha-native-integration.md) | Optionaler späterer Weg |
 
 ---
 

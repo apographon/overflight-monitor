@@ -1,8 +1,8 @@
 # Overflight Monitor – Native Home Assistant Integration (optional)
 
 **Stand:** 16.07.2026  
-**Status:** **Optional / später** – aktueller Betrieb ist **AppDaemon** ([PROJEKTSTATUS.md](./PROJEKTSTATUS.md))  
-**Bezug:** [ANFORDERUNGEN.md](./ANFORDERUNGEN.md) · [Engine](./appdaemon/apps/overflight_monitor/poc/) · [HA-INTEGRATION-OPTIONEN.md](./HA-INTEGRATION-OPTIONEN.md)
+**Status:** **Optional / später** – aktueller Betrieb ist **AppDaemon** ([projektstatus.md](./projektstatus.md))  
+**Bezug:** [anforderungen.md](./anforderungen.md) · [Engine](./appdaemon/apps/overflight_monitor/poc/) · [ha-integration-optionen.md](./ha-integration-optionen.md)
 
 ---
 

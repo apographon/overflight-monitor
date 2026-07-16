@@ -1,7 +1,7 @@
 # Overflight Monitor – Analyse öffentlicher Datenquellen
 
-**Stand:** 15.07.2026 (Hintergrundanalyse) · **Betrieb:** [PROJEKTSTATUS.md](./PROJEKTSTATUS.md)  
-**Bezug:** [ANFORDERUNGEN.md](./ANFORDERUNGEN.md)  
+**Stand:** 15.07.2026 (Hintergrundanalyse) · **Betrieb:** [projektstatus.md](./projektstatus.md)  
+**Bezug:** [anforderungen.md](./anforderungen.md)  
 **Referenzstandort der Analyse:** Poing (Code ist generisch)
 
 > Aktueller Betriebsweg: **AppDaemon** + adsb.lol + OpenSky (lazy).

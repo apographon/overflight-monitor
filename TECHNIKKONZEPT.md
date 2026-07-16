@@ -1,7 +1,7 @@
 # Overflight Monitor – Technikkonzept
 
 **Stand:** 16.07.2026 (Inhalt teils historisch, Kernidee unverändert)  
-**Bezug:** [ANFORDERUNGEN.md](./ANFORDERUNGEN.md) · [DATENQUELLEN-ANALYSE.md](./DATENQUELLEN-ANALYSE.md) · **aktueller Status:** [PROJEKTSTATUS.md](./PROJEKTSTATUS.md)  
+**Bezug:** [anforderungen.md](./anforderungen.md) · [datenquellen-analyse.md](./datenquellen-analyse.md) · **aktueller Status:** [projektstatus.md](./projektstatus.md)  
 **Hardware:** keine (rein cloudbasiert)  
 **Zielplattform:** Home Assistant (**aktuell: AppDaemon**, nicht native Integration)
 
