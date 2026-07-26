@@ -8,9 +8,10 @@
 
 - Erkennung, Persistenz und Dashboard sind umgesetzt
 - Die App läuft als AppDaemon-Integration
-- Die E-Mail-Logik ist konfigurierbar
-- Ein Dashboard-Kill-Switch ist vorgesehen bzw. angebunden
-- Die Doku wird auf generische Beispiele umgestellt
+- Push-Benachrichtigungen sind über `notify_service` angebunden
+- Feedback "zu laut" wird über Dashboard/Helper gespeichert und im Verlauf angezeigt
+- Die E-Mail-Logik ist konfigurierbar, inkl. Präsenzlogik und Kill-Switch
+- Die Doku ist auf generische Beispiele umgestellt
 
 ## Bewusst generisch
 
@@ -21,7 +22,6 @@
 
 ## Nächste Schritte
 
-1. Struktur und Beispielkonfigurationen aufräumen
-2. Legacy-Pfade nur dort behalten, wo sie wirklich gebraucht werden
-3. Doku und Beispieltexte auf neutrale Formulierungen prüfen
-4. Optional: weitere HA-Helpers für Komfortfunktionen ergänzen
+1. Legacy-Pfade nur dort behalten, wo sie wirklich gebraucht werden
+2. Optional: native Home-Assistant-Integration prüfen
+3. Optional: weitere HA-Helpers für Komfortfunktionen ergänzen

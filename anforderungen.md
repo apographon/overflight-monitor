@@ -17,11 +17,11 @@ Das System erkennt und protokolliert Flugzeuge in hörbarer Nähe, speichert die
 | F-03 | Erkennung von Nähe, Höhe und Korridor | ✅ |
 | F-04 | Überflüge persistent speichern | ✅ |
 | F-05 | Schwellenwert-basierte Alerts | ✅ |
-| F-06 | Optionale Push-Benachrichtigungen | ⏳ |
+| F-06 | Optionale Push-Benachrichtigungen | ✅ |
 | F-07 | Optionale E-Mail-Versandlogik | ✅ |
 | F-08 | Versandeinschränkung über Präsenz/Kill-Switch | ✅ |
 | F-09 | Home-Assistant-Dashboard zur Übersicht | ✅ |
-| F-10 | Feedback für spätere Kalibrierung | ⏳ |
+| F-10 | Feedback für spätere Kalibrierung | ✅ |
 
 ## Nicht-funktionale Anforderungen
 
@@ -41,6 +41,4 @@ Das System erkennt und protokolliert Flugzeuge in hörbarer Nähe, speichert die
 
 ## Offene Punkte
 
-- Push-Interaktionen mit Rückmeldung
-- Feinkalibrierung der Schwellen auf Basis von Nutzungsdaten
 - Langfristig prüfen, ob eine native Home-Assistant-Integration sinnvoll ist
