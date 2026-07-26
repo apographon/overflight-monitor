@@ -1,0 +1,141 @@
+{
+  "location": {
+    "name": "Beobachtungsort",
+    "latitude": 48.0,
+    "longitude": 11.0
+  },
+  "reference_airport": {
+    "name": "Referenzflughafen",
+    "icao": "EDDM",
+    "latitude": 48.3538,
+    "longitude": 11.7861
+  },
+  "detection": {
+    "radius_km": 12,
+    "poll_interval_seconds": 15,
+    "dedup_window_minutes": 30,
+    "exit_miss_polls": 3
+  },
+  "enrichment": {
+    "retry_after_minutes": 5,
+    "lazy_interval_minutes": 10,
+    "max_per_cycle": 6,
+    "only_corridor": true,
+    "max_attempts": 4
+  },
+  "filters": {
+    "only_muc_related": false,
+    "ignore_light_aircraft": true
+  },
+  "logging": {
+    "track_distance_km_lt": 8
+  },
+  "calibration": {
+    "corridor_distance_km_lt": 4,
+    "corridor_altitude_ft_lt": 10000,
+    "loud_distance_km_lt": 4,
+    "loud_altitude_ft_lt": 4500,
+    "loud_far_distance_km_lt": 12,
+    "loud_far_altitude_ft_lt": 2000,
+    "audible_distance_km_lt": 8,
+    "audible_altitude_ft_lt": 10000,
+    "audible_far_distance_km_lt": 12,
+    "audible_far_altitude_ft_lt": 5000
+  },
+  "email": {
+    "enabled": false,
+    "delay_after_overflight_minutes": 10,
+    "recipient": "alerts@example.com",
+    "delivery_override": "",
+    "bcc": [
+      "sender@example.com"
+    ],
+    "presence_mode": "home_only",
+    "presence_entity": "device_tracker.example_phone",
+    "presence_home_states": [
+      "home"
+    ],
+    "complaint_recipients": [
+      {
+        "name": "Empfänger 1",
+        "email": "recipient1@example.com",
+        "phone": null
+      },
+      {
+        "name": "Empfänger 2",
+        "email": "recipient2@example.com",
+        "phone": null
+      },
+      {
+        "name": "Empfänger 3",
+        "email": "recipient3@example.com",
+        "phone": null
+      }
+    ],
+    "sampling": {
+      "probability": 0.5,
+      "max_per_slot_per_day": 3
+    },
+    "home_office": {
+      "weekday_daytime_probability": 0.25
+    },
+    "subject": "Überflugmeldung",
+    "sender": {
+      "name": "Vorname Nachname",
+      "address_lines": [
+        "Straße und Hausnummer",
+        "PLZ Ort"
+      ]
+    },
+    "slots": [
+      {
+        "id": "morning",
+        "start_hour": 6,
+        "end_hour": 8,
+        "schedule": "daily",
+        "templates": [
+          {
+            "tone": "neutral",
+            "body": "Am Morgen war ein Überflug deutlich hörbar. Bitte nehmen Sie diese Meldung zur Kenntnis."
+          }
+        ]
+      },
+      {
+        "id": "day",
+        "start_hour": 8,
+        "end_hour": 15,
+        "schedule": "daily",
+        "templates": [
+          {
+            "tone": "neutral",
+            "body": "Tagsüber war ein Überflug deutlich wahrnehmbar. Ich melde den Vorfall."
+          }
+        ]
+      },
+      {
+        "id": "afternoon",
+        "start_hour": 15,
+        "end_hour": 18,
+        "schedule": "daily",
+        "templates": [
+          {
+            "tone": "neutral",
+            "body": "Am Nachmittag war der Fluglärm gut hörbar. Bitte erfassen Sie die Meldung."
+          }
+        ]
+      },
+      {
+        "id": "evening",
+        "start_hour": 18,
+        "end_hour": 23,
+        "schedule": "daily",
+        "templates": [
+          {
+            "tone": "neutral",
+            "body": "Am Abend war ein Überflug störend hörbar. Ich möchte den Vorfall melden."
+          }
+        ]
+      }
+    ]
+  }
+}
