@@ -2,32 +2,54 @@
 # In /config/appdaemon/apps.yaml einfügen oder per include einbinden.
 #
 # OpenSky-Secrets besser in /config/secrets.yaml und hier mit !secret referenzieren.
-# Standort + Referenzflughafen in poc/config.json (nicht hier).
+# Standort + Referenzflughafen in config.json (nicht hier).
 
 overflight_monitor:
   module: overflight_monitor.overflight_monitor
   class: OverflightMonitor
   project_dir: /config/appdaemon/apps/overflight_monitor
   app_dir: /config/appdaemon/apps/overflight_monitor
-  config: /config/appdaemon/apps/overflight_monitor/poc/config.json
+  config: /config/appdaemon/apps/overflight_monitor/config.json
   poll_interval: 15
   display_name: Overflight Monitor
   entity_prefix: sensor.overflight_monitor
-  # notify.mobile_app_<dein_gerät> oder notify.persistent_notification
+  # Push-Alerts (Companion)
   notify_service: notify.mobile_app
+  # Optional: HA SMTP-Notify für Beschwerde-Mails (email.enabled in config.json)
+  # Test: notify.overflight_monitor_test + email.delivery_override
+  # email_notify_service: notify.overflight_monitor_test
+  # Mail-Kill-Switch in der Oberfläche:
+  # email_kill_switch_entity: input_boolean.overflight_monitor_e_mail_aktiv
+  # Präsenzprofil für E-Mail-Versand:
+  #   always    -> nie anhand Präsenz sperren
+  #   away_only -> nur senden, wenn du nicht zuhause bist
+  #   home_only -> nur senden, wenn du zuhause bist (Standard)
+  # email_presence_mode: home_only
+  # email_presence_entity: device_tracker.example_phone
+  # email_presence_home_states:
+  #   - home
+  # Manuelle Störmeldung (Dashboard): input_button.<slug>_hat_gestort
+  # Ein Tipp — App wählt den relevantesten aktiven/kürzlichen Flug automatisch.
+  # report_button: input_button.overflight_monitor_hat_gestort
+  # Wetter-Snapshot (DWD) pro Überflug für Kalibrierung:
+  # weather_entity: weather.finsing_kraftwerk
+  # weather_cloud_entity: sensor.finsing_kraftwerk_bewolkungsgrad
+  # weather_precip_entity: sensor.finsing_kraftwerk_niederschlag
+  # weather_fog_entity: sensor.finsing_kraftwerk_nebelwahrscheinlichkeit
   opensky_client_id: !secret opensky_client_id
   opensky_client_secret: !secret opensky_client_secret
   paths:
     database: data/overflights.txt
     email_log: data/emails.log
     error_log: data/errors.log
+    track_log: data/track.jsonl
 
-# Legacy PoingAir (bestehende HA-Installationen mit sensor.poingair_*):
+# Legacy shim für bestehende HA-Installationen mit `sensor.poingair_*`:
 # poingair:
 #   module: poingair.poingair
-#   class: PoingAir
+#   class: LegacyShim
 #   project_dir: /config/appdaemon/apps/poingair
 #   app_dir: /config/appdaemon/apps/poingair
-#   config: /config/appdaemon/apps/poingair/poc/config.json
+#   config: /config/appdaemon/apps/poingair/config.json
 #   entity_prefix: sensor.poingair
 #   ...

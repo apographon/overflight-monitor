@@ -1,7 +1,7 @@
 """
 Overflight Monitor AppDaemon app – 24/7 Überflug-Monitor für Home Assistant.
 
-Lädt die PoC-Engine aus apps/overflight_monitor/poc/overflight_monitor.py (siehe appdaemon/install.sh).
+Lädt die Engine aus apps/overflight_monitor/engine.py (siehe appdaemon/install.sh).
 
 Persistenz (Home Assistant):
 - Abgeschlossene Überflüge landen im HA-Recorder (`sensor.<prefix>_flight` + Event)
@@ -18,8 +18,8 @@ from typing import Any
 import hassapi as hass
 
 
-def _load_engine_module(poc_dir: Path) -> Any:
-    engine_path = poc_dir / "overflight_monitor.py"
+def _load_engine_module(engine_dir: Path) -> Any:
+    engine_path = engine_dir / "engine.py"
     if not engine_path.is_file():
         raise FileNotFoundError(f"Overflight Monitor engine nicht gefunden: {engine_path}")
     spec = importlib.util.spec_from_file_location("overflight_monitor_engine", engine_path)
@@ -30,13 +30,13 @@ def _load_engine_module(poc_dir: Path) -> Any:
     return module
 
 
-def _find_poc_dir(app_dir: Path) -> Path:
+def _find_engine_dir(app_dir: Path) -> Path:
     candidates = [
-        app_dir / "poc",
-        app_dir.parent.parent.parent / "poc",
+        app_dir,
+        app_dir.parent / "overflight_monitor",
     ]
     for candidate in candidates:
-        if (candidate / "overflight_monitor.py").is_file():
+        if (candidate / "engine.py").is_file():
             return candidate
     raise FileNotFoundError(
         "Overflight Monitor engine not found. Bitte appdaemon/install.sh auf Home Assistant ausführen."
@@ -54,10 +54,10 @@ class OverflightMonitor(hass.Hass):
             self.args.get("app_dir", str(Path(__file__).resolve().parent))
         )
         self.project_dir = Path(self.args.get("project_dir", str(self.install_dir)))
-        poc_dir = _find_poc_dir(self.install_dir)
-        self.engine = _load_engine_module(poc_dir)
+        engine_dir = _find_engine_dir(self.install_dir)
+        self.engine = _load_engine_module(engine_dir)
 
-        config_path = Path(self.args.get("config", str(poc_dir / "config.json")))
+        config_path = Path(self.args.get("config", str(engine_dir / "config.json")))
         config_overrides: dict[str, Any] = {}
 
         opensky_id = self.args.get("opensky_client_id", "").strip()
@@ -75,9 +75,42 @@ class OverflightMonitor(hass.Hass):
         if self.args.get("paths"):
             config_overrides["paths"] = dict(self.args["paths"])
 
+        email_overrides: dict[str, Any] = {}
+        presence_mode = (self.args.get("email_presence_mode") or "").strip()
+        presence_entity = (self.args.get("email_presence_entity") or "").strip()
+        presence_states = self.args.get("email_presence_home_states")
+        kill_switch_entity = (
+            self.args.get("email_kill_switch_entity")
+        or "input_boolean.overflight_monitor_e_mail_aktiv"
+        ).strip()
+        legacy_home_entity = (self.args.get("email_suppress_when_home_entity") or "").strip()
+        legacy_home_states = self.args.get("email_suppress_when_home_states")
+        if presence_mode:
+            email_overrides["presence_mode"] = presence_mode
+        elif legacy_home_entity:
+            email_overrides["presence_mode"] = "away_only"
+        if presence_entity:
+            email_overrides["presence_entity"] = presence_entity
+        elif legacy_home_entity:
+            email_overrides["presence_entity"] = legacy_home_entity
+        if presence_states is not None:
+            email_overrides["presence_home_states"] = presence_states
+        elif legacy_home_states is not None:
+            email_overrides["presence_home_states"] = legacy_home_states
+        if kill_switch_entity:
+            email_overrides["kill_switch_entity"] = kill_switch_entity
+        if legacy_home_entity and not presence_mode:
+            # Preserve the old behavior when only the legacy config is present.
+            email_overrides.setdefault("presence_mode", "away_only")
+        if email_overrides:
+            config_overrides.setdefault("email", {}).update(email_overrides)
+
         self.engine.configure_sinks(
             log_fn=self._log_engine,
             alert_fn=self._on_alert,
+            email_fn=self._on_email,
+            weather_fn=self._read_weather_snapshot,
+            state_fn=self._read_entity_state,
             project_dir=self.project_dir,
         )
 
@@ -89,6 +122,8 @@ class OverflightMonitor(hass.Hass):
         )
 
         self.notify_service = (self.args.get("notify_service") or "").strip()
+        self.email_notify_service = (self.args.get("email_notify_service") or "").strip()
+        self.email_kill_switch_entity = kill_switch_entity
         self.entity_prefix = self.args.get("entity_prefix", "sensor.overflight_monitor").rstrip(".")
         self.display_name = (self.args.get("display_name") or "Overflight Monitor").strip()
         self.app_slug = (self.args.get("app_slug") or "").strip() or self._slug_from_entity_prefix(self.entity_prefix)
@@ -104,6 +139,25 @@ class OverflightMonitor(hass.Hass):
         self._icao_for_slot: dict[int, str] = {}
         self.archive_path = self._resolve_archive_path()
         self._archived_ids: set[str] = set()
+        self.report_button = (
+            self.args.get("report_button") or f"input_button.{self.app_slug}_hat_gestort"
+        ).strip()
+        self._last_report_status: str = "none"
+        self.weather_entity = (
+            self.args.get("weather_entity") or "weather.finsing_kraftwerk"
+        ).strip()
+        self.weather_cloud_entity = (
+            self.args.get("weather_cloud_entity")
+            or "sensor.finsing_kraftwerk_bewolkungsgrad"
+        ).strip()
+        self.weather_precip_entity = (
+            self.args.get("weather_precip_entity")
+            or "sensor.finsing_kraftwerk_niederschlag"
+        ).strip()
+        self.weather_fog_entity = (
+            self.args.get("weather_fog_entity")
+            or "sensor.finsing_kraftwerk_nebelwahrscheinlichkeit"
+        ).strip()
 
         completed = self._bootstrap_archive()
         self.runner.load_completed(completed)
@@ -116,10 +170,21 @@ class OverflightMonitor(hass.Hass):
         self.log(
             f"{self.display_name} gestartet – Poll alle {poll_seconds}s, Persistenz HA "
             f"({self.archive_path}, {len(completed)} Flüge), "
-            f"Notify: {self.notify_service or 'deaktiviert'}, Map-Slots: {self.map_slots}"
+            f"Notify: {self.notify_service or 'deaktiviert'}, "
+            f"E-Mail: {self.email_notify_service or 'Simulation/Log'}, "
+            f"Map-Slots: {self.map_slots}, "
+            f"Melden: {self.report_button}, "
+            f"Wetter: {self.weather_entity}"
         )
 
         self._ensure_map_slots()
+        if self.entity_exists(self.report_button):
+            self.listen_state(self._on_report_button, self.report_button)
+        else:
+            self.log(
+                f"Warnung: Melde-Button {self.report_button} fehlt – "
+                "Helper in HA anlegen (input_button)."
+            )
         self.run_every(self.poll, "now", poll_seconds)
         self.poll({})
 
@@ -217,6 +282,7 @@ class OverflightMonitor(hass.Hass):
         self.engine.save_ha_storage(self.archive_path, completed)
 
     def _flight_attributes(self, overflight: dict[str, Any]) -> dict[str, Any]:
+        weather = self.engine.preferred_weather(overflight) or {}
         return {
             "friendly_name": f"{self.display_name} Flug-Archiv",
             "icon": "mdi:airplane-check",
@@ -240,6 +306,17 @@ class OverflightMonitor(hass.Hass):
             "triggered_rules": overflight.get("triggered_rules", []),
             "trace": self.engine.format_trace(overflight),
             "route": self.engine.format_route(overflight),
+            "weather_condition": weather.get("condition"),
+            "weather_cloud_cover_pct": weather.get("cloud_cover_pct"),
+            "weather_precip_mm_h": weather.get("precip_mm_h"),
+            "weather_wind_speed_kmh": weather.get("wind_speed_kmh"),
+            "weather_wind_bearing": weather.get("wind_bearing"),
+            "weather_temperature_c": weather.get("temperature_c"),
+            "weather_humidity_pct": weather.get("humidity_pct"),
+            "weather_visibility_km": weather.get("visibility_km"),
+            "weather_brief": self.engine.format_weather_brief(weather or None),
+            "weather_at_closest": overflight.get("weather_at_closest"),
+            "weather_at_end": overflight.get("weather_at_end"),
             "local_day": (
                 self.engine.overflight_local_date(overflight).isoformat()
                 if self.engine.overflight_local_date(overflight)
@@ -285,8 +362,77 @@ class OverflightMonitor(hass.Hass):
             self._archived_ids.add(flight_id)
         self._persist_archive()
 
+    def _sync_reopened_ids(self) -> None:
+        reopened_ids = self.runner.store.pop("_reopened_ids", [])
+        if not isinstance(reopened_ids, list):
+            return
+        for flight_id in reopened_ids:
+            if flight_id:
+                self._archived_ids.discard(str(flight_id))
+
     def _log_engine(self, msg: str) -> None:
         self.log(msg)
+
+    def _sensor_float(self, entity_id: str) -> float | None:
+        if not entity_id:
+            return None
+        try:
+            raw = self.get_state(entity_id)
+        except Exception:  # noqa: BLE001
+            return None
+        if raw in (None, "", "unknown", "unavailable"):
+            return None
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return None
+
+    def _read_entity_state(self, entity_id: str) -> str | None:
+        """Read a HA entity state for engine-side presence checks."""
+        if not entity_id:
+            return None
+        try:
+            raw = self.get_state(entity_id)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Präsenz lesen fehlgeschlagen ({entity_id}): {exc}", level="WARNING")
+            return None
+        if raw in (None, "", "unknown", "unavailable"):
+            return None
+        return str(raw)
+
+    def _read_weather_snapshot(self) -> dict[str, Any] | None:
+        """Snapshot DWD/Finsing weather for overflight calibration archive."""
+        entity = self.weather_entity
+        if not entity:
+            return None
+        try:
+            state = self.get_state(entity)
+            attrs = self.get_state(entity, attribute="all")
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Wetter lesen fehlgeschlagen ({entity}): {exc}", level="WARNING")
+            return None
+        if state in (None, "unknown", "unavailable"):
+            return None
+        attr_map = {}
+        if isinstance(attrs, dict):
+            attr_map = attrs.get("attributes") or {}
+            if not isinstance(attr_map, dict):
+                attr_map = {}
+        return {
+            "condition": state,
+            "cloud_cover_pct": self._sensor_float(self.weather_cloud_entity),
+            "precip_mm_h": self._sensor_float(self.weather_precip_entity),
+            "fog_probability_pct": self._sensor_float(self.weather_fog_entity),
+            "wind_speed_kmh": attr_map.get("wind_speed"),
+            "wind_bearing": attr_map.get("wind_bearing"),
+            "temperature_c": attr_map.get("temperature"),
+            "humidity_pct": attr_map.get("humidity"),
+            "pressure_hpa": attr_map.get("pressure"),
+            "visibility_km": attr_map.get("visibility"),
+            "uv_index": attr_map.get("uv_index"),
+            "source": entity,
+            "captured_at": self.engine.utc_now_iso(),
+        }
 
     @staticmethod
     def _altitude_color(altitude_ft: int | float | None) -> str:
@@ -324,7 +470,12 @@ class OverflightMonitor(hass.Hass):
             return int(override)
         # Show more than the low corridor so the map is not empty most of the time.
         return int(
-            self.engine.calibration_settings(self.runner.config)["audible_altitude_ft_lt"]
+            max(
+                alt
+                for _, alt in self.engine.calibration_pass_bands(
+                    self.runner.config, "audible"
+                )
+            )
         )
 
     def _map_positions(self, active_sorted: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -455,6 +606,7 @@ class OverflightMonitor(hass.Hass):
 
     def poll(self, kwargs: dict[str, Any]) -> None:
         stats = self.runner.poll()
+        self._sync_reopened_ids()
         new_completed = self.runner.consume_new_completed()
         self._archive_new_completed(new_completed)
 
@@ -578,12 +730,8 @@ class OverflightMonitor(hass.Hass):
                 "state_class": "measurement",
                 "period": corridor["period"],
                 "day": corridor["day"],
-                "thresholds_line": (
-                    f"Korridor ≤{thresholds['corridor_distance_km_lt']} km / "
-                    f"<{thresholds['corridor_altitude_ft_lt']} ft · "
-                    f"Laut ≤{thresholds['loud_distance_km_lt']} km / "
-                    f"<{thresholds['loud_altitude_ft_lt']} ft"
-                ),
+                "thresholds_line": thresholds.get("thresholds_line")
+                or self.engine.format_calibration_thresholds_line(self.runner.config),
                 "stats_line": (
                     f"gesamt={corridor['airborne_total']}, "
                     f"korridor={corridor['corridor_total']}, "
@@ -599,6 +747,12 @@ class OverflightMonitor(hass.Hass):
                 "loud_total": int(corridor["loud_total"]),
                 "audible_total": int(corridor["audible_total"]),
                 "audible_altitude_ft_lt": int(thresholds["audible_altitude_ft_lt"]),
+                "loud_distance_km_lt": thresholds.get("loud_distance_km_lt"),
+                "loud_altitude_ft_lt": thresholds.get("loud_altitude_ft_lt"),
+                "loud_far_distance_km_lt": thresholds.get("loud_far_distance_km_lt"),
+                "loud_far_altitude_ft_lt": thresholds.get("loud_far_altitude_ft_lt"),
+                "audible_far_distance_km_lt": thresholds.get("audible_far_distance_km_lt"),
+                "audible_far_altitude_ft_lt": thresholds.get("audible_far_altitude_ft_lt"),
                 "corridor_alt_min_ft": corridor["corridor_alt_min_ft"],
                 "corridor_alt_median_ft": corridor["corridor_alt_median_ft"],
                 "corridor_alt_max_ft": corridor["corridor_alt_max_ft"],
@@ -640,8 +794,144 @@ class OverflightMonitor(hass.Hass):
                 "period": "letzte 7 / 30 Kalendertage (Europe/Berlin)",
             },
         )
+        self._publish_email_log()
+        self._publish_feedback_log()
         # Persist heuristic MUC tags applied during this poll.
         self._persist_archive()
+
+    def _publish_feedback_log(self) -> None:
+        try:
+            entries = self.engine.recent_feedback_log(self.runner.store, limit=20)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Feedback-Log Update fehlgeschlagen: {exc}", level="WARNING")
+            return
+        latest = entries[0] if entries else None
+        state = self._last_report_status
+        if latest and state in (None, "none", "unknown", "unavailable"):
+            state = latest.get("callsign") or "ok"
+        self.set_state(
+            f"{self.entity_prefix}_last_feedback",
+            state=str(state or "none"),
+            attributes={
+                "friendly_name": f"{self.display_name} Feedback",
+                "icon": "mdi:volume-vibrate",
+                "count": len(entries),
+                "last": (
+                    f"{latest['callsign']} · {latest['when']}" if latest else "keine"
+                ),
+                "last_callsign": latest["callsign"] if latest else None,
+                "last_when": latest["when"] if latest else None,
+                "entries": entries,
+                "lines": [
+                    (
+                        f"{e['when']}  {e['callsign']:8}  "
+                        f"{e.get('distance_km') if e.get('distance_km') is not None else '?'} km / "
+                        f"{e.get('altitude_ft') if e.get('altitude_ft') is not None else '?'} ft"
+                        + (" · Mail" if e.get("emailed") else "")
+                        + (
+                            f" · {e['weather_brief']}"
+                            if e.get("weather_brief")
+                            else ""
+                        )
+                    )
+                    for e in entries
+                ],
+            },
+        )
+
+    def _on_report_button(
+        self,
+        entity: str,
+        attribute: str,
+        old: Any,
+        new: Any,
+        kwargs: dict[str, Any],
+    ) -> None:
+        """One-tap: mark the most relevant current/recent flight as too loud."""
+        del entity, attribute, old, kwargs
+        if new in (None, "unknown", "unavailable", ""):
+            return
+
+        overflight = self.engine.pick_relevant_disturbance_overflight(
+            self.runner.store,
+            self.runner.config,
+            recent_minutes=15,
+        )
+        if overflight is None:
+            self._last_report_status = "kein Flug gefunden"
+            self.log("Manuelle Meldung ohne Treffer (kein aktiver/kürzlicher Flug)")
+            self._publish_feedback_log()
+            return
+
+        result = self.engine.report_overflight_too_loud(
+            self.runner.config,
+            overflight,
+            self.runner.email_log,
+            source="dashboard",
+        )
+        callsign = result.get("callsign") or "?"
+        dist = overflight.get("closest_distance_km")
+        alt = overflight.get("min_altitude_ft") or overflight.get("closest_altitude_ft")
+        detail = (
+            f"{callsign}"
+            + (f" · {float(dist):.1f} km" if isinstance(dist, (int, float)) else "")
+            + (f" / {alt} ft" if isinstance(alt, int) else "")
+        )
+        if result.get("ok"):
+            self._last_report_status = f"gemeldet: {detail}"
+            self.log(f"Manuelle Störmeldung: {detail} (E-Mail + Feedback)")
+        else:
+            self._last_report_status = f"Feedback {detail} (E-Mail fehlgeschlagen)"
+            self.log(
+                f"Manuelle Störmeldung: Feedback für {detail} gespeichert, "
+                f"E-Mail fehlgeschlagen: {result.get('error')}",
+                level="WARNING",
+            )
+
+        self.fire_event(
+            self._event_name("feedback"),
+            feedback="too_loud",
+            source="dashboard",
+            callsign=callsign,
+            icao24=overflight.get("icao24"),
+            overflight_id=overflight.get("id"),
+            closest_distance_km=overflight.get("closest_distance_km"),
+            closest_altitude_ft=overflight.get("closest_altitude_ft"),
+            email_ok=bool(result.get("ok")),
+        )
+        self._persist_archive()
+        self._publish_email_log()
+        self._publish_feedback_log()
+
+    def _publish_email_log(self) -> None:
+        """Expose recent delivered complaint emails for the dashboard table."""
+        entries = self.engine.recent_email_log(
+            self.runner.store, self.runner.config, limit=30
+        )
+        today_count = self.engine.emails_sent_today_count(self.runner.store)
+        latest = entries[0] if entries else None
+        self.set_state(
+            f"{self.entity_prefix}_email_log",
+            state=str(today_count),
+            attributes={
+                "friendly_name": f"{self.display_name} E-Mail-Log",
+                "icon": "mdi:email-outline",
+                "unit_of_measurement": "heute",
+                "state_class": "measurement",
+                "count_today": today_count,
+                "count_shown": len(entries),
+                "last": (
+                    f"{latest['callsign']} · {latest['when']}" if latest else "keine"
+                ),
+                "last_callsign": latest["callsign"] if latest else None,
+                "last_when": latest["when"] if latest else None,
+                "last_reason": latest["reason"] if latest else None,
+                "entries": entries,
+                "lines": [
+                    f"{e['when']}  {e['callsign']:8}  {e['reason']}" for e in entries
+                ],
+            },
+        )
 
     def _publish_last_alert(
         self,
@@ -751,6 +1041,84 @@ class OverflightMonitor(hass.Hass):
             return
         domain, service = parts
         self.call_service(f"{domain}/{service}", title=title, message=message)
+
+    def _on_email(
+        self,
+        overflight: dict[str, Any],
+        subject: str,
+        body: str,
+    ) -> None:
+        """Deliver sampled complaint email via HA notify (SMTP) when configured."""
+        callsign = overflight.get("callsign") or overflight.get("icao24")
+        reason = overflight.get("email_reason") or ""
+        target = overflight.get("email_delivery") or overflight.get("email_recipient")
+        bcc = overflight.get("email_bcc")
+        if isinstance(target, str):
+            target = [target] if target.strip() else []
+        if isinstance(bcc, str):
+            bcc = [bcc] if bcc.strip() else []
+        if not self.email_notify_service:
+            self.log(
+                f"E-Mail simuliert (kein email_notify_service): "
+                f"{callsign} – {subject}"
+            )
+        else:
+            notify_ref = self.email_notify_service.strip()
+            parts = notify_ref.split(".", 1)
+            if len(parts) != 2:
+                self.log(f"Ungültiger email_notify_service: {notify_ref}")
+                return
+            domain, service = parts
+            # Modern HA SMTP recipients are notify.* entities → notify.send_message.
+            # Legacy notify.<service_name> still works for mobile_app_* etc.
+            if domain == "notify" and self.entity_exists(notify_ref):
+                payload: dict[str, Any] = {
+                    "title": subject,
+                    "message": body,
+                }
+                if target:
+                    payload["target"] = target
+                if bcc:
+                    payload.setdefault("data", {})["bcc"] = bcc
+                self.call_service("notify/send_message", entity_id=notify_ref, **payload)
+            else:
+                payload: dict[str, Any] = {"title": subject, "message": body}
+                if target:
+                    payload["target"] = target
+                if bcc:
+                    payload.setdefault("data", {})["bcc"] = bcc
+                self.call_service(f"{domain}/{service}", **payload)
+            intended = overflight.get("email_recipient")
+            if isinstance(intended, list):
+                intended = ", ".join(str(item) for item in intended if str(item).strip())
+            delivery_label = target
+            if isinstance(delivery_label, list):
+                delivery_label = ", ".join(str(item) for item in delivery_label if str(item).strip())
+            bcc_label = bcc
+            if isinstance(bcc_label, list):
+                bcc_label = ", ".join(str(item) for item in bcc_label if str(item).strip())
+            self.log(
+                f"E-Mail gesendet via {notify_ref} "
+                f"→ {delivery_label or 'default'}"
+                + (f" · BCC {bcc_label}" if bcc_label else "")
+                + (f" (Inhalt an {intended})" if intended and intended != delivery_label else "")
+                + f" ({callsign})"
+            )
+
+        self.fire_event(
+            self._event_name("email"),
+            callsign=callsign,
+            icao24=overflight.get("icao24"),
+            subject=subject,
+            reason=reason,
+            slot=overflight.get("email_slot_id"),
+            tone=overflight.get("email_tone"),
+            recipient=overflight.get("email_recipient"),
+            delivery=overflight.get("email_delivery"),
+            bcc=overflight.get("email_bcc"),
+            email_sent_at=overflight.get("email_sent_at") or self.engine.utc_now_iso(),
+        )
+        self._publish_email_log()
 
 
 # Backward-compatible alias for legacy apps.yaml entries.

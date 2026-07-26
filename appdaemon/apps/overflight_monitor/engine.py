@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import random
 import statistics
 import time
 import urllib.error
@@ -28,22 +30,142 @@ LOCAL_TZ = ZoneInfo("Europe/Berlin")
 
 _log_sink: Any = None
 _alert_sink: Any = None
+_email_sink: Any = None
+_weather_sink: Any = None
+_state_sink: Any = None
+_track_log: Any = None
+
+WEATHER_PHASES = ("closest", "end", "feedback")
 
 
 def configure_sinks(
     *,
     log_fn: Any = None,
     alert_fn: Any = None,
+    email_fn: Any = None,
+    weather_fn: Any = None,
+    state_fn: Any = None,
     project_dir: Path | None = None,
 ) -> None:
-    """Optional logging/alert hooks for AppDaemon or other hosts."""
-    global _log_sink, _alert_sink, PROJECT_DIR
+    """Optional logging/alert/email/weather hooks for AppDaemon or other hosts."""
+    global _log_sink, _alert_sink, _email_sink, _weather_sink, _state_sink, PROJECT_DIR
     if log_fn is not None:
         _log_sink = log_fn
     if alert_fn is not None:
         _alert_sink = alert_fn
+    if email_fn is not None:
+        _email_sink = email_fn
+    if weather_fn is not None:
+        _weather_sink = weather_fn
+    if state_fn is not None:
+        _state_sink = state_fn
     if project_dir is not None:
         PROJECT_DIR = project_dir
+
+
+def _as_float(value: Any) -> float | None:
+    if value is None or value in ("", "unknown", "unavailable", "none"):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_weather_snapshot(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Normalize a HA/DWD weather dict into a stable archive schema."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    snap = {
+        "condition": raw.get("condition") or raw.get("state"),
+        "cloud_cover_pct": _as_float(raw.get("cloud_cover_pct")),
+        "precip_mm_h": _as_float(raw.get("precip_mm_h")),
+        "fog_probability_pct": _as_float(raw.get("fog_probability_pct")),
+        "wind_speed_kmh": _as_float(raw.get("wind_speed_kmh", raw.get("wind_speed"))),
+        "wind_bearing": raw.get("wind_bearing"),
+        "temperature_c": _as_float(raw.get("temperature_c", raw.get("temperature"))),
+        "humidity_pct": _as_float(raw.get("humidity_pct", raw.get("humidity"))),
+        "pressure_hpa": _as_float(raw.get("pressure_hpa", raw.get("pressure"))),
+        "visibility_km": _as_float(raw.get("visibility_km", raw.get("visibility"))),
+        "uv_index": _as_float(raw.get("uv_index")),
+        "source": raw.get("source"),
+        "captured_at": raw.get("captured_at") or utc_now_iso(),
+    }
+    # Drop empty optional strings but keep numeric zeros.
+    if snap["condition"] in (None, "", "unknown", "unavailable"):
+        snap["condition"] = None
+    if snap["wind_bearing"] in (None, "", "unknown", "unavailable"):
+        snap["wind_bearing"] = None
+    if snap["source"] in (None, ""):
+        snap["source"] = None
+    return snap
+
+
+def current_weather_snapshot() -> dict[str, Any] | None:
+    """Fetch current weather via optional sink (HA entities)."""
+    if _weather_sink is None:
+        return None
+    try:
+        raw = _weather_sink()
+    except Exception as exc:  # noqa: BLE001
+        log(f"Wetter-Snapshot fehlgeschlagen: {exc}")
+        return None
+    return normalize_weather_snapshot(raw if isinstance(raw, dict) else None)
+
+
+def attach_weather(
+    overflight: dict[str, Any],
+    *,
+    phase: str,
+    snapshot: dict[str, Any] | None = None,
+    only_if_missing: bool = False,
+) -> dict[str, Any] | None:
+    """Attach weather snapshot for closest approach, flight end, or feedback."""
+    if phase not in WEATHER_PHASES:
+        raise ValueError(f"Unknown weather phase: {phase}")
+    key = f"weather_at_{phase}"
+    if only_if_missing and isinstance(overflight.get(key), dict):
+        return overflight.get(key)  # type: ignore[return-value]
+    snap = normalize_weather_snapshot(snapshot) if snapshot is not None else current_weather_snapshot()
+    if snap is None:
+        return None
+    overflight[key] = snap
+    return snap
+
+
+def format_weather_brief(snapshot: dict[str, Any] | None) -> str:
+    """Short one-line weather summary for dashboard traces."""
+    if not isinstance(snapshot, dict):
+        return ""
+    parts: list[str] = []
+    cond = snapshot.get("condition")
+    if cond:
+        parts.append(str(cond))
+    cloud = snapshot.get("cloud_cover_pct")
+    if isinstance(cloud, (int, float)):
+        parts.append(f"Bewölkung {cloud:.0f}%")
+    precip = snapshot.get("precip_mm_h")
+    if isinstance(precip, (int, float)) and precip > 0:
+        parts.append(f"Regen {precip:.1f} mm/h")
+    wind = snapshot.get("wind_speed_kmh")
+    bearing = snapshot.get("wind_bearing")
+    if isinstance(wind, (int, float)):
+        wind_txt = f"Wind {wind:.0f} km/h"
+        if bearing:
+            wind_txt += f" {bearing}"
+        parts.append(wind_txt)
+    elif bearing:
+        parts.append(f"Wind {bearing}")
+    return " · ".join(parts)
+
+
+def preferred_weather(overflight: dict[str, Any]) -> dict[str, Any] | None:
+    """Best weather snapshot for calibration display (closest > end > feedback)."""
+    for key in ("weather_at_closest", "weather_at_end", "weather_at_feedback"):
+        snap = overflight.get(key)
+        if isinstance(snap, dict) and snap:
+            return snap
+    return None
 
 AIRLINE_NAMES: dict[str, str] = {
     "AEE": "Aegean Airlines",
@@ -206,6 +328,21 @@ def empty_store() -> dict[str, Any]:
     return {"active": {}, "candidates": {}, "completed": [], "pending_verification": []}
 
 
+def iter_active_overflights(store: dict[str, Any]) -> list[dict[str, Any]]:
+    """Active overflights regardless of whether `active` is a dict or list."""
+    raw = store.get("active")
+    if isinstance(raw, dict):
+        return list(raw.values())
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    return []
+
+
+def iter_store_overflights(store: dict[str, Any]) -> list[dict[str, Any]]:
+    """Completed overflights in the in-memory store (corridor/trend stats)."""
+    return list(store.get("completed", []))
+
+
 def filter_overflights_for_day(
     overflights: list[dict[str, Any]],
     day: date | None,
@@ -250,13 +387,97 @@ class ErrorLog:
         log(msg)
 
 
-def resolve_path(config: dict[str, Any], key: str) -> Path:
-    raw = config["paths"][key]
+class TrackLog:
+    """Append-only JSONL forensic log for near overflights."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(self, event: dict[str, Any]) -> None:
+        payload = {"ts": utc_now_iso(), **event}
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def resolve_path(config: dict[str, Any], key: str, *, default: str | None = None) -> Path:
+    paths = config.setdefault("paths", {})
+    raw = paths.get(key, default)
+    if raw is None:
+        raise KeyError(f"paths.{key} missing in config")
     path = Path(raw)
     if not path.is_absolute():
         path = PROJECT_DIR / path
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def track_log_distance_km(config: dict[str, Any]) -> float:
+    """Radius for JSONL track samples (independent of corridor threshold)."""
+    logging_cfg = config.get("logging") or {}
+    raw = logging_cfg.get("track_distance_km_lt", 8)
+    try:
+        return max(1.0, float(raw))
+    except (TypeError, ValueError):
+        return 8.0
+
+
+def write_track_event(event: dict[str, Any]) -> None:
+    if _track_log is not None:
+        _track_log.write(event)
+
+
+def maybe_log_track_sample(
+    config: dict[str, Any],
+    overflight: dict[str, Any],
+    ac: dict[str, Any],
+    *,
+    event: str = "sample",
+) -> None:
+    dist = ac.get("distance_km", overflight.get("last_distance_km"))
+    if not isinstance(dist, (int, float)) or dist > track_log_distance_km(config):
+        return
+    write_track_event(
+        {
+            "event": event,
+            "id": overflight.get("id"),
+            "icao24": overflight.get("icao24"),
+            "callsign": (overflight.get("callsign") or ac.get("callsign") or "").strip(),
+            "distance_km": round(float(dist), 3),
+            "altitude_ft": ac.get("altitude_ft"),
+            "speed_kts": ac.get("speed_kts"),
+            "climb_rate_fpm": ac.get("climb_rate_fpm"),
+            "lat": ac.get("latitude"),
+            "lon": ac.get("longitude"),
+            "closest_distance_km": overflight.get("closest_distance_km"),
+            "closest_altitude_ft": overflight.get("closest_altitude_ft"),
+            "min_altitude_ft": overflight.get("min_altitude_ft"),
+            "min_altitude_distance_km": overflight.get("min_altitude_distance_km"),
+        }
+    )
+
+
+def write_track_summary(overflight: dict[str, Any], *, event: str = "end") -> None:
+    write_track_event(
+        {
+            "event": event,
+            "id": overflight.get("id"),
+            "icao24": overflight.get("icao24"),
+            "callsign": (overflight.get("callsign") or "").strip(),
+            "overflight_start": overflight.get("overflight_start"),
+            "overflight_end": overflight.get("overflight_end"),
+            "closest_distance_km": overflight.get("closest_distance_km"),
+            "closest_altitude_ft": overflight.get("closest_altitude_ft"),
+            "closest_at": overflight.get("closest_at"),
+            "min_altitude_ft": overflight.get("min_altitude_ft"),
+            "min_altitude_distance_km": overflight.get("min_altitude_distance_km"),
+            "min_altitude_at": overflight.get("min_altitude_at"),
+            "triggered_rules": overflight.get("triggered_rules") or [],
+            "departure_icao": overflight.get("departure_icao"),
+            "arrival_icao": overflight.get("arrival_icao"),
+            "aircraft_type": overflight.get("aircraft_type"),
+        }
+    )
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -484,6 +705,10 @@ def new_overflight(ac: dict[str, Any]) -> dict[str, Any]:
         "closest_latitude": ac["latitude"],
         "closest_longitude": ac["longitude"],
         "closest_at": now,
+        "min_altitude_ft": ac.get("altitude_ft"),
+        "min_altitude_distance_km": ac.get("distance_km"),
+        "min_altitude_at": now if isinstance(ac.get("altitude_ft"), int) else None,
+        "miss_polls": 0,
         "last_latitude": ac["latitude"],
         "last_longitude": ac["longitude"],
         "last_altitude_ft": ac["altitude_ft"],
@@ -506,9 +731,39 @@ def new_overflight(ac: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def position_samples(overflight: dict[str, Any]) -> list[tuple[float, int]]:
+    """Distance/altitude pairs kept for pass evaluation (closest, min-alt, last)."""
+    pairs: list[tuple[float, int]] = []
+    for dist_key, alt_key in (
+        ("closest_distance_km", "closest_altitude_ft"),
+        ("min_altitude_distance_km", "min_altitude_ft"),
+        ("last_distance_km", "last_altitude_ft"),
+    ):
+        dist = overflight.get(dist_key)
+        alt = overflight.get(alt_key)
+        if isinstance(dist, (int, float)) and isinstance(alt, int):
+            pairs.append((float(dist), alt))
+    return pairs
+
+
+def overflight_had_pass(
+    overflight: dict[str, Any],
+    *,
+    distance_km_lt: float,
+    altitude_ft_lt: float,
+) -> bool:
+    """True if any stored sample was within distance and below altitude."""
+    return any(
+        dist <= distance_km_lt and alt < altitude_ft_lt
+        for dist, alt in position_samples(overflight)
+    )
+
+
 def update_closest(overflight: dict[str, Any], ac: dict[str, Any]) -> None:
+    overflight["miss_polls"] = 0
     current_dist = overflight.get("closest_distance_km")
     new_dist = ac.get("distance_km")
+    closest_updated = False
     if new_dist is not None and (current_dist is None or new_dist < current_dist):
         overflight["closest_distance_km"] = new_dist
         overflight["closest_altitude_ft"] = ac.get("altitude_ft")
@@ -517,6 +772,16 @@ def update_closest(overflight: dict[str, Any], ac: dict[str, Any]) -> None:
         overflight["closest_longitude"] = ac.get("longitude")
         overflight["closest_climb_rate_fpm"] = ac.get("climb_rate_fpm")
         overflight["closest_at"] = utc_now_iso()
+        closest_updated = True
+    # Track lowest altitude separately — climbing departures often get closer
+    # only after they are already high; closest-only would erase the loud phase.
+    alt = ac.get("altitude_ft")
+    if isinstance(alt, int):
+        min_alt = overflight.get("min_altitude_ft")
+        if min_alt is None or alt < min_alt:
+            overflight["min_altitude_ft"] = alt
+            overflight["min_altitude_distance_km"] = ac.get("distance_km")
+            overflight["min_altitude_at"] = utc_now_iso()
     # Always keep live map position (separate from closest approach)
     if isinstance(ac.get("latitude"), (int, float)) and isinstance(ac.get("longitude"), (int, float)):
         overflight["last_latitude"] = ac["latitude"]
@@ -529,20 +794,85 @@ def update_closest(overflight: dict[str, Any], ac: dict[str, Any]) -> None:
     overflight["registration"] = ac.get("registration") or overflight.get("registration")
     overflight["aircraft_type"] = ac.get("aircraft_type") or overflight.get("aircraft_type")
     overflight["updated_at"] = utc_now_iso()
+    if closest_updated:
+        attach_weather(overflight, phase="closest")
 
 
-def recently_completed(store: dict[str, Any], icao24: str, window_minutes: int) -> bool:
+def meaningful_near_pass(overflight: dict[str, Any], config: dict[str, Any]) -> bool:
+    """True when we already captured a near/low enough pass to suppress re-entry."""
+    cal = calibration_settings(config)
+    return overflight_had_pass(
+        overflight,
+        distance_km_lt=float(cal["corridor_distance_km_lt"]),
+        altitude_ft_lt=float(cal["audible_altitude_ft_lt"]),
+    )
+
+
+def find_recent_completed(
+    store: dict[str, Any],
+    icao24: str,
+    window_minutes: int,
+) -> dict[str, Any] | None:
     cutoff = time.time() - window_minutes * 60
+    latest: dict[str, Any] | None = None
+    latest_ts = 0.0
     for item in store["completed"]:
         if item["icao24"] != icao24:
             continue
         end = item.get("overflight_end")
         if not end:
             continue
-        if parse_iso(end).timestamp() >= cutoff:
-            if overflight_was_airborne(item):
-                return True
-    return False
+        ts = parse_iso(end).timestamp()
+        if ts >= cutoff and overflight_was_airborne(item) and ts >= latest_ts:
+            latest = item
+            latest_ts = ts
+    return latest
+
+
+def recently_completed(
+    store: dict[str, Any],
+    icao24: str,
+    window_minutes: int,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    recent = find_recent_completed(store, icao24, window_minutes)
+    if recent is None:
+        return False
+    # Edge-only / high-only fragments must not block the real overhead pass.
+    if config is not None and not meaningful_near_pass(recent, config):
+        return False
+    return True
+
+
+def reopen_completed_overflight(
+    store: dict[str, Any],
+    overflight: dict[str, Any],
+    ac: dict[str, Any],
+) -> None:
+    """Resume tracking after a premature ADS-B gap finalized the record."""
+    try:
+        store["completed"].remove(overflight)
+    except ValueError:
+        pass
+    overflight["status"] = "active"
+    overflight["overflight_end"] = None
+    overflight["miss_polls"] = 0
+    overflight["updated_at"] = utc_now_iso()
+    update_closest(overflight, ac)
+    store["active"][overflight["icao24"]] = overflight
+    reopened_ids = store.setdefault("_reopened_ids", [])
+    if isinstance(reopened_ids, list):
+        reopened_ids.append(str(overflight.get("id") or ""))
+    log(f"WEITER {format_trace(overflight, ac)} (nach ADS-B-Lücke fortgesetzt)")
+
+
+def exit_miss_polls(config: dict[str, Any]) -> int:
+    """Consecutive missed polls before ending an overflight (ADS-B flicker)."""
+    raw = config.get("detection", {}).get("exit_miss_polls", 3)
+    try:
+        return max(1, int(raw))
+    except (TypeError, ValueError):
+        return 3
 
 
 def session_tracked_icaos(store: dict[str, Any]) -> set[str]:
@@ -597,6 +927,7 @@ def register_overflight_entry(
     label: str = "NEU",
 ) -> None:
     record = new_overflight(ac)
+    attach_weather(record, phase="closest")
     if ignore_light_aircraft_enabled(config) and is_light_aircraft(record):
         return
     if muc_filter_enabled(config):
@@ -686,6 +1017,7 @@ def low_corridor_row(
     rules = evaluate_rules(config, overflight)
     dist = overflight.get("closest_distance_km")
     alt = overflight.get("closest_altitude_ft")
+    weather = preferred_weather(overflight)
     return {
         "time": format_local_hhmm(overflight),
         "callsign": (overflight.get("callsign") or overflight.get("icao24") or "?").strip(),
@@ -695,6 +1027,8 @@ def low_corridor_row(
         "aircraft_type": overflight.get("aircraft_type") or "-",
         "direction": direction,
         "alert": rules[0] if rules else None,
+        "weather": weather,
+        "weather_brief": format_weather_brief(weather),
     }
 
 
@@ -702,9 +1036,11 @@ def format_low_corridor_trace(row: dict[str, Any]) -> str:
     dist_txt = f"{row['distance_km']} km" if row.get("distance_km") is not None else "? km"
     alt_txt = f"{row['altitude_ft']} ft" if row.get("altitude_ft") is not None else "? ft"
     alert = f"  ← {row['alert']}" if row.get("alert") else ""
+    weather = f"  · {row['weather_brief']}" if row.get("weather_brief") else ""
     return (
         f"{row['time']}  {row['callsign']:8} {row['route']:15} "
-        f"{dist_txt:8} {alt_txt:8} {row['aircraft_type']}  {row['direction']}{alert}"
+        f"{dist_txt:8} {alt_txt:8} {row['aircraft_type']}  {row['direction']}"
+        f"{weather}{alert}"
     )
 
 
@@ -722,7 +1058,17 @@ def format_trace(
         distance = overflight.get("closest_distance_km")
         altitude = overflight.get("closest_altitude_ft")
     dist_txt = f"{distance:.1f} km" if isinstance(distance, (int, float)) else "? km"
-    alt_txt = f"{altitude} ft" if altitude is not None else "? ft"
+    if altitude is not None:
+        alt_txt = f"{altitude} ft"
+        min_alt = overflight.get("min_altitude_ft")
+        if (
+            isinstance(min_alt, int)
+            and isinstance(altitude, int)
+            and min_alt < altitude - 200
+        ):
+            alt_txt = f"{altitude} ft (min {min_alt})"
+    else:
+        alt_txt = "? ft"
     return f"{callsign:8} {route:15} {dist_txt:8} {alt_txt:8} {ac_type}"
 
 
@@ -892,13 +1238,24 @@ def enrich_overflight(overflight: dict[str, Any], config: dict[str, Any], opensk
 
 
 def rule_matches(rule: dict[str, Any], overflight: dict[str, Any]) -> bool:
-    if "distance_km_lt" in rule:
+    has_dist = "distance_km_lt" in rule
+    has_alt_lt = "altitude_ft_lt" in rule
+    # Combined distance+altitude must match the same pass sample, not closest-only
+    # (climbing departures store high altitude at the nearest point).
+    if has_dist and has_alt_lt:
+        if not overflight_had_pass(
+            overflight,
+            distance_km_lt=float(rule["distance_km_lt"]),
+            altitude_ft_lt=float(rule["altitude_ft_lt"]),
+        ):
+            return False
+    elif has_dist:
         dist = overflight.get("closest_distance_km")
         if dist is None or dist >= rule["distance_km_lt"]:
             return False
-    if "altitude_ft_lt" in rule:
-        alt = overflight.get("closest_altitude_ft")
-        if alt is None or alt >= rule["altitude_ft_lt"]:
+    elif has_alt_lt:
+        alts = [alt for _, alt in position_samples(overflight)]
+        if not alts or min(alts) >= rule["altitude_ft_lt"]:
             return False
     if "altitude_ft_gt" in rule:
         alt = overflight.get("closest_altitude_ft")
@@ -931,6 +1288,8 @@ def evaluate_rules(config: dict[str, Any], overflight: dict[str, Any]) -> list[s
 
 
 def format_email(config: dict[str, Any], overflight: dict[str, Any], rules: list[str]) -> str:
+    """Legacy diagnostic mail body (facts only)."""
+    subject = str(config.get("email", {}).get("subject") or "Überflugmeldung")
     muc = overflight.get("muc_related")
     if muc is True:
         muc_text = "Ja"
@@ -940,25 +1299,38 @@ def format_email(config: dict[str, Any], overflight: dict[str, Any], rules: list
         muc_text = "Unbekannt"
     dep = overflight.get("departure_icao") or "unbekannt"
     arr = overflight.get("arrival_icao") or "unbekannt"
+    min_alt = overflight.get("min_altitude_ft")
+    min_dist = overflight.get("min_altitude_distance_km")
+    min_line = ""
+    if isinstance(min_alt, int):
+        min_line = f"Min. Höhe:      {min_alt} ft"
+        if isinstance(min_dist, (int, float)):
+            min_line += f" · bei {min_dist:.1f} km"
     lines = [
         f"An: {config['email']['recipient']}",
-        f"Betreff: Overflight Monitor – Überflug {overflight.get('callsign') or overflight['icao24']}",
+        f"Betreff: {subject} – Überflug {overflight.get('callsign') or overflight['icao24']}",
         "",
         f"Überflug:        {overflight.get('overflight_start')} – {overflight.get('overflight_end')}",
         f"Nächster Punkt:  {overflight.get('closest_distance_km')} km · "
         f"{overflight.get('closest_altitude_ft')} ft · {overflight.get('closest_speed_kts')} kn",
         f"Zeitpunkt nah:   {overflight.get('closest_at')}",
-        f"ICAO24:          {overflight.get('icao24')}",
-        f"Callsign:        {overflight.get('callsign') or '-'}",
-        f"Typ:             {overflight.get('aircraft_type') or '-'}",
-        f"Registration:    {overflight.get('registration') or '-'}",
-        f"Abflug:          {dep}",
-        f"Ziel:            {arr}",
-        f"MUC-bezogen:     {muc_text}",
-        f"Anreicherung:    {overflight.get('enrichment_status')}",
-        "",
-        "Ausgelöste Regeln:",
     ]
+    if min_line:
+        lines.append(min_line)
+    lines.extend(
+        [
+            f"ICAO24:          {overflight.get('icao24')}",
+            f"Callsign:        {overflight.get('callsign') or '-'}",
+            f"Typ:             {overflight.get('aircraft_type') or '-'}",
+            f"Registration:    {overflight.get('registration') or '-'}",
+            f"Abflug:          {dep}",
+            f"Ziel:            {arr}",
+            f"MUC-bezogen:     {muc_text}",
+            f"Anreicherung:    {overflight.get('enrichment_status')}",
+            "",
+            "Ausgelöste Regeln:",
+        ]
+    )
     if rules:
         lines.extend(f"  - {name}" for name in rules)
     else:
@@ -966,14 +1338,946 @@ def format_email(config: dict[str, Any], overflight: dict[str, Any], rules: list
     return "\n".join(lines)
 
 
-def send_email_poc(config: dict[str, Any], overflight: dict[str, Any], rules: list[str], email_log: Path) -> None:
-    body = format_email(config, overflight, rules)
-    entry = f"\n{'=' * 72}\n{utc_now_iso()}\n{body}\n"
+def email_config(config: dict[str, Any]) -> dict[str, Any]:
+    return config.get("email") or {}
+
+
+def _email_address_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        raw_values = [value]
+    elif isinstance(value, dict):
+        raw_values = [value.get("email")]
+    elif isinstance(value, (list, tuple, set)):
+        raw_values = []
+        for item in value:
+            if isinstance(item, str):
+                raw_values.append(item)
+            elif isinstance(item, dict):
+                raw_values.append(item.get("email"))
+    else:
+        raw_values = [value]
+    return [str(item).strip() for item in raw_values if str(item).strip()]
+
+
+def complaint_recipients(config: dict[str, Any]) -> list[dict[str, Any]]:
+    recipients = email_config(config).get("complaint_recipients") or []
+    return [item for item in recipients if str(item.get("email") or "").strip()]
+
+
+def complaint_recipient_emails(config: dict[str, Any]) -> list[str]:
+    recipients = complaint_recipients(config)
+    if recipients:
+        return [str(item.get("email") or "").strip() for item in recipients if str(item.get("email") or "").strip()]
+    fallback = str(email_config(config).get("recipient") or "").strip()
+    return [fallback] if fallback else []
+
+
+def complaint_bcc_emails(config: dict[str, Any]) -> list[str]:
+    email = email_config(config)
+    explicit = _email_address_list(email.get("bcc"))
+    if explicit:
+        return explicit
+    explicit = _email_address_list(email.get("delivery_bcc"))
+    if explicit:
+        return explicit
+    legacy_override = str(email.get("delivery_override") or "").strip()
+    if legacy_override and complaint_recipients(config):
+        return [legacy_override]
+    return []
+
+
+def email_recipients_label(addresses: list[str]) -> str:
+    if not addresses:
+        return ""
+    return ", ".join(addresses)
+
+
+def email_presence_mode(config: dict[str, Any]) -> str:
+    """Presence policy for complaint emails.
+
+    Modes:
+    - always: never suppress due to presence
+    - away_only: suppress when the entity indicates home
+    - home_only: suppress when the entity does not indicate home
+    """
+    email = email_config(config)
+    raw = str(email.get("presence_mode") or "").strip().lower()
+    if raw in {"always", "away_only", "home_only"}:
+        return raw
+    # Backward-compatible fallback: presence entity configured => away_only.
+    if email.get("suppress_when_home_entity"):
+        return "away_only"
+    return "always"
+
+
+def email_presence_entity(config: dict[str, Any]) -> str:
+    """Optional presence entity used by the email presence policy."""
+    email = email_config(config)
+    raw = email.get("presence_entity")
+    if raw is None:
+        raw = email.get("suppress_when_home_entity") or ""
+    return str(raw).strip()
+
+
+def email_presence_states(config: dict[str, Any]) -> set[str]:
+    """States that count as 'home' for email suppression."""
+    email = email_config(config)
+    raw = email.get("presence_home_states")
+    if raw is None:
+        raw = email.get("suppress_when_home_states")
+    if isinstance(raw, str):
+        values = [raw]
+    elif isinstance(raw, list):
+        values = raw
+    else:
+        values = ["home"]
+    states = {str(item).strip() for item in values if str(item).strip()}
+    return states or {"home"}
+
+
+def email_suppressed_due_to_presence(config: dict[str, Any], state_getter: Any) -> tuple[bool, str]:
+    """Return (suppressed, reason) based on configured presence policy."""
+    mode = email_presence_mode(config)
+    entity = email_presence_entity(config)
+    if mode == "always" or not entity or state_getter is None:
+        return False, ""
+    try:
+        raw = state_getter(entity)
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{entity}: {exc}"
+    home_states = email_presence_states(config)
+    is_home = raw in home_states
+    if mode == "away_only" and is_home:
+        return True, f"{entity}={raw}"
+    if mode == "home_only" and not is_home:
+        return True, f"{entity}={raw}"
+    return False, ""
+
+
+def email_kill_switch_entity(config: dict[str, Any]) -> str:
+    """Optional helper that disables all email sending when turned off."""
+    email = email_config(config)
+    raw = (
+        email.get("kill_switch_entity")
+        or email.get("enable_entity")
+        or "input_boolean.overflight_monitor_e_mail_aktiv"
+    )
+    return str(raw).strip()
+
+
+def email_suppressed_due_to_kill_switch(config: dict[str, Any], state_getter: Any) -> tuple[bool, str]:
+    """Return (suppressed, reason) when the kill-switch helper is off/unavailable."""
+    entity = email_kill_switch_entity(config)
+    if not entity or state_getter is None:
+        return False, ""
+    try:
+        raw = state_getter(entity)
+    except Exception as exc:  # noqa: BLE001
+        return True, f"{entity}: {exc}"
+    if str(raw).strip().lower() == "on":
+        return False, ""
+    return True, f"{entity}={raw}"
+
+
+def local_hour(dt: datetime) -> int:
+    return dt.astimezone(LOCAL_TZ).hour
+
+
+def find_email_slot(config: dict[str, Any], when: datetime) -> dict[str, Any] | None:
+    hour = local_hour(when)
+    for slot in email_config(config).get("slots") or []:
+        start = int(slot.get("start_hour", 0))
+        end = int(slot.get("end_hour", 24))
+        if start <= hour < end:
+            return slot
+    return None
+
+
+def is_weekend(when: datetime) -> bool:
+    return when.astimezone(LOCAL_TZ).weekday() >= 5
+
+
+def slot_schedule_allows(slot: dict[str, Any], config: dict[str, Any], when: datetime) -> bool:
+    schedule = (slot.get("schedule") or "daily").strip().lower()
+    if schedule == "daily":
+        return True
+    if schedule == "weekend_or_home_office":
+        if email_presence_mode(config) == "home_only":
+            # Presence is already the main gate for sending, so this old
+            # weekday-only filter no longer adds useful signal.
+            return True
+        if is_weekend(when):
+            return True
+        # Weekday: probabilistic home-office window
+        p = float(
+            (email_config(config).get("home_office") or {}).get(
+                "weekday_daytime_probability", 0.25
+            )
+        )
+        return random.random() < max(0.0, min(1.0, p))
+    return True
+
+
+def emails_sent_in_slot_today(
+    store: dict[str, Any],
+    slot_id: str,
+    day: date,
+) -> int:
+    count = 0
+    for item in store.get("completed", []):
+        if not item.get("email_sent"):
+            continue
+        if item.get("email_slot_id") != slot_id:
+            continue
+        if overflight_local_date(item) == day:
+            count += 1
+    return count
+
+
+def overflight_is_email_candidate(config: dict[str, Any], overflight: dict[str, Any]) -> bool:
+    """Only consider loud/corridor-class overflights for complaint sampling."""
+    return overflight_matches_calibration(
+        config, overflight, "loud"
+    ) or overflight_matches_calibration(config, overflight, "corridor")
+
+
+def pick_complaint_template(slot: dict[str, Any]) -> dict[str, Any] | None:
+    templates = slot.get("templates") or []
+    if not templates:
+        return None
+    return random.choice(templates)
+
+
+def _normalize_subject_excerpt(text: str) -> str:
+    """Trim a mail body down to a short, readable subject fragment."""
+    excerpt = " ".join(str(text or "").split()).strip()
+    if not excerpt:
+        return ""
+    excerpt = re.split(r"[.?!]", excerpt, maxsplit=1)[0].strip(" ,;:-")
+    for prefix in (
+        "Heute Morgen ",
+        "Heute früh ",
+        "Heute ",
+        "In den frühen Morgenstunden ",
+        "In den Abendstunden ",
+        "Am Morgen ",
+        "Am Nachmittag ",
+        "Am Abend ",
+        "Frühmorgens ",
+        "Vor acht Uhr ",
+        "Nach Feierabend ",
+        "Zum Feierabend ",
+    ):
+        if excerpt.startswith(prefix):
+            excerpt = excerpt[len(prefix) :].strip(" ,;:-")
+            break
+    for prefix in ("Der ", "Die ", "Das ", "Ein ", "Eine ", "Dieser ", "Diese ", "Dieses "):
+        if excerpt.startswith(prefix):
+            excerpt = excerpt[len(prefix) :].strip(" ,;:-")
+            break
+    return excerpt
+
+
+def build_complaint_subject(
+    config: dict[str, Any],
+    *,
+    slot: dict[str, Any],
+    template: dict[str, Any],
+) -> str:
+    """Return a per-template subject with a graceful fallback chain."""
+    explicit = str(template.get("subject") or "").strip()
+    if explicit:
+        return explicit
+
+    slot_id = str(slot.get("id") or "default").strip().lower()
+    prefix = _EMAIL_SLOT_SUBJECT_PREFIXES.get(slot_id, "Überflug")
+    excerpt = _normalize_subject_excerpt(str(template.get("body") or ""))
+    if excerpt:
+        if len(excerpt) > 72:
+            excerpt = excerpt[:72].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return f"{prefix} – {excerpt}"
+
+    fallback = str(email_config(config).get("subject") or "").strip()
+    if fallback:
+        return fallback
+    return f"{prefix} – Überflugmeldung"
+
+
+def pick_complaint_recipient(config: dict[str, Any]) -> dict[str, Any]:
+    recipients = complaint_recipients(config)
+    if recipients:
+        return recipients[0]
+    return {
+        "name": "Empfänger",
+        "email": email_config(config).get("recipient") or "alerts@example.com",
+    }
+
+
+def email_delivery_addresses(config: dict[str, Any]) -> list[str]:
+    """SMTP destinations for the complaint mail."""
+    addresses = complaint_recipient_emails(config)
+    if addresses:
+        return addresses
+    fallback = str(email_config(config).get("recipient") or "").strip()
+    return [fallback] if fallback else []
+
+
+_EMAIL_SLOT_LABELS = {
+    "morning": "Morgen 06–08",
+    "day": "Tag 08–15",
+    "afternoon": "Nachmittag 15–18",
+    "evening": "Abend 18–23",
+}
+
+
+def email_was_delivered(overflight: dict[str, Any]) -> bool:
+    """True when a complaint mail was actually sampled/sent (not skip-marked)."""
+    if not overflight.get("email_sent"):
+        return False
+    if overflight.get("email_skip_reason"):
+        return False
+    return bool(overflight.get("email_slot_id") or overflight.get("email_reason"))
+
+
+def email_trigger_labels(config: dict[str, Any], overflight: dict[str, Any]) -> list[str]:
+    labels: list[str] = []
+    if overflight_matches_calibration(config, overflight, "loud"):
+        labels.append("Laut")
+    if overflight_matches_calibration(config, overflight, "corridor"):
+        labels.append("Korridor")
+    return labels
+
+
+def build_email_reason(
+    config: dict[str, Any],
+    overflight: dict[str, Any],
+    *,
+    slot: dict[str, Any],
+    template: dict[str, Any],
+    recipient: dict[str, Any],
+) -> str:
+    """Human-readable why this overflight produced a complaint email."""
+    parts: list[str] = []
+    triggers = email_trigger_labels(config, overflight)
+    parts.append("+".join(triggers) if triggers else "Stichprobe")
+
+    dist = overflight.get("min_altitude_distance_km")
+    alt = overflight.get("min_altitude_ft")
+    if not isinstance(dist, (int, float)):
+        dist = overflight.get("closest_distance_km")
+    if not isinstance(alt, int):
+        alt = overflight.get("closest_altitude_ft")
+    if isinstance(dist, (int, float)) and isinstance(alt, int):
+        parts.append(f"{float(dist):.1f} km / {alt} ft")
+
+    slot_id = str(slot.get("id") or "default")
+    parts.append(_EMAIL_SLOT_LABELS.get(slot_id, f"Slot {slot_id}"))
+
+    tone = str(template.get("tone") or "").strip()
+    if tone:
+        parts.append(f"Ton {tone}")
+
+    name = str(recipient.get("name") or "").strip()
+    if name:
+        parts.append(f"Inhalt→{name}")
+    return " · ".join(parts)
+
+
+def format_email_sent_when(overflight: dict[str, Any]) -> str:
+    raw = overflight.get("email_sent_at") or overflight.get("overflight_end") or ""
+    if not raw:
+        return "?"
+    try:
+        return parse_iso(str(raw)).astimezone(LOCAL_TZ).strftime("%d.%m. %H:%M")
+    except Exception:  # noqa: BLE001
+        return str(raw)[:16]
+
+
+def email_log_row(config: dict[str, Any], overflight: dict[str, Any]) -> dict[str, Any]:
+    """Structured row for the dashboard email log table."""
+    reason = str(overflight.get("email_reason") or "").strip()
+    if not reason:
+        # Rebuild for older archive rows without stored reason.
+        slot = {"id": overflight.get("email_slot_id") or "?"}
+        template = {"tone": overflight.get("email_tone")}
+        recipient_value = overflight.get("email_recipient")
+        if isinstance(recipient_value, list):
+            recipient_value = recipient_value[0] if recipient_value else None
+        recipient = {"name": None, "email": recipient_value}
+        # Prefer name from config if email matches.
+        for item in complaint_recipients(config):
+            if item.get("email") == recipient.get("email"):
+                recipient = item
+                break
+        reason = build_email_reason(
+            config,
+            overflight,
+            slot=slot,
+            template=template,
+            recipient=recipient,
+        )
+    recipient_value = overflight.get("email_recipient")
+    if isinstance(recipient_value, list):
+        recipient_value = email_recipients_label([str(item) for item in recipient_value if str(item).strip()])
+    delivery_value = overflight.get("email_delivery")
+    if isinstance(delivery_value, list):
+        delivery_value = email_recipients_label([str(item) for item in delivery_value if str(item).strip()])
+    return {
+        "when": format_email_sent_when(overflight),
+        "callsign": (overflight.get("callsign") or overflight.get("icao24") or "?").strip(),
+        "reason": reason,
+        "slot": overflight.get("email_slot_id"),
+        "tone": overflight.get("email_tone"),
+        "recipient": recipient_value,
+        "delivery": delivery_value,
+        "bcc": email_recipients_label(_email_address_list(overflight.get("email_bcc"))),
+    }
+
+
+def recent_email_log(
+    store: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for item in reversed(list(store.get("completed") or [])):
+        if not email_was_delivered(item):
+            continue
+        rows.append(email_log_row(config, item))
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def emails_sent_today_count(store: dict[str, Any]) -> int:
+    today = local_today()
+    count = 0
+    for item in store.get("completed") or []:
+        if not email_was_delivered(item):
+            continue
+        raw = item.get("email_sent_at") or item.get("overflight_end")
+        if not raw:
+            continue
+        try:
+            if parse_iso(str(raw)).astimezone(LOCAL_TZ).date() == today:
+                count += 1
+        except Exception:  # noqa: BLE001
+            continue
+    return count
+
+
+def format_complaint_email(
+    config: dict[str, Any],
+    overflight: dict[str, Any],
+    *,
+    slot: dict[str, Any],
+    template: dict[str, Any],
+    recipient: dict[str, Any],
+) -> tuple[str, str]:
+    """Return (subject, body) for a sampled noise complaint."""
+    subject = build_complaint_subject(config, slot=slot, template=template)
+    callsign = (overflight.get("callsign") or overflight.get("icao24") or "?").strip()
+    when = overflight.get("closest_at") or overflight.get("overflight_end") or ""
+    local_when = ""
+    parsed = parse_iso(when) if when else None
+    if parsed is not None:
+        local_when = parsed.astimezone(LOCAL_TZ).strftime("%d.%m.%Y %H:%M")
+    location = str(config.get("location", {}).get("name") or "Beobachtungsort")
+    sender = email_config(config).get("sender") or {}
+    sender_name = str(sender.get("name") or "").strip()
+    if not sender_name:
+        sender_name = "Absender"
+    address_lines = [
+        str(line).strip()
+        for line in (sender.get("address_lines") or [])
+        if str(line).strip()
+    ]
+    body_lines = [
+        str(template.get("body") or "").strip(),
+        "",
+        f"Ort: {location}",
+        f"Zeit ca: {local_when or when}",
+        f"Callsign: {callsign}",
+        "",
+        "Mit freundlichen Grüßen,",
+        "",
+    ]
+    if sender_name:
+        body_lines.append(sender_name)
+    body_lines.extend(address_lines)
+    # Keep recipient/slot only for internal logging via overflight fields, not in mail body.
+    _ = (slot, recipient)
+    return subject, "\n".join(body_lines)
+
+
+def send_email_poc(
+    config: dict[str, Any],
+    overflight: dict[str, Any],
+    *,
+    subject: str,
+    body: str,
+    email_log: Path,
+) -> None:
+    intended = overflight.get("email_recipient") or email_config(config).get("recipient")
+    delivery = overflight.get("email_delivery") or intended
+    bcc = overflight.get("email_bcc") or complaint_bcc_emails(config)
+    intended_label = intended
+    if isinstance(intended_label, list):
+        intended_label = email_recipients_label([str(item) for item in intended_label if str(item).strip()])
+    delivery_label = delivery
+    if isinstance(delivery_label, list):
+        delivery_label = email_recipients_label([str(item) for item in delivery_label if str(item).strip()])
+    bcc_label = bcc
+    if isinstance(bcc_label, list):
+        bcc_label = email_recipients_label([str(item) for item in bcc_label if str(item).strip()])
+    entry = (
+        f"\n{'=' * 72}\n{utc_now_iso()}\n"
+        f"An (Inhalt): {intended_label}\n"
+        f"BCC: {bcc_label or '-'}\n"
+        f"SMTP: {delivery_label}\n"
+        f"Betreff: {subject}\n\n{body}\n"
+    )
     with email_log.open("a", encoding="utf-8") as fh:
         fh.write(entry)
-    log("E-Mail simuliert → siehe emails.log")
-    print(body)
-    print("=" * 72, flush=True)
+    log(
+        f"E-MAIL  {overflight.get('callsign') or overflight.get('icao24')} → {subject} "
+        f"(SMTP {delivery_label})"
+    )
+    if _email_sink is not None:
+        _email_sink(overflight, subject, body)
+    else:
+        print(body)
+        print("=" * 72, flush=True)
+
+
+def emails_enabled(config: dict[str, Any]) -> bool:
+    return bool(email_config(config).get("enabled", False))
+
+
+def pick_any_complaint_slot(config: dict[str, Any]) -> dict[str, Any] | None:
+    """Fallback slot when the overflight time is outside configured windows."""
+    for slot in email_config(config).get("slots") or []:
+        if slot.get("templates"):
+            return slot
+    return None
+
+
+def format_report_option(overflight: dict[str, Any], *, active: bool = False) -> str:
+    """Human-readable dropdown label for manual disturbance reports."""
+    callsign = (overflight.get("callsign") or overflight.get("icao24") or "?").strip()
+    hhmm = format_local_hhmm(overflight)
+    dist = overflight.get("closest_distance_km")
+    alt = overflight.get("min_altitude_ft")
+    if not isinstance(alt, int):
+        alt = overflight.get("closest_altitude_ft")
+    dist_txt = f"{float(dist):.1f} km" if isinstance(dist, (int, float)) else "? km"
+    alt_txt = f"{alt} ft" if isinstance(alt, int) else "? ft"
+    prefix = "LIVE · " if active else ""
+    feedback = " ★" if overflight.get("user_feedback") == "too_loud" else ""
+    return f"{prefix}{hhmm}  {callsign}  {dist_txt} / {alt_txt}{feedback}"
+
+
+def list_reportable_overflights(
+    store: dict[str, Any],
+    *,
+    recent_limit: int = 20,
+    active_items: list[dict[str, Any]] | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Active + recent completed overflights for the report dropdown.
+
+    Returns (label, overflight) pairs. Labels are unique within the list.
+    """
+    items: list[tuple[str, dict[str, Any]]] = []
+    seen_ids: set[str] = set()
+    active_list = (
+        list(active_items) if active_items is not None else iter_active_overflights(store)
+    )
+
+    for overflight in sorted(
+        active_list,
+        key=lambda item: altitude_sort_key(
+            item.get("last_altitude_ft", item.get("closest_altitude_ft"))
+        ),
+    ):
+        flight_id = str(overflight.get("id") or "")
+        if flight_id:
+            seen_ids.add(flight_id)
+        items.append((format_report_option(overflight, active=True), overflight))
+
+    completed = list(store.get("completed") or [])
+    for overflight in reversed(completed):
+        if len(items) >= recent_limit:
+            break
+        flight_id = str(overflight.get("id") or "")
+        if flight_id and flight_id in seen_ids:
+            continue
+        if flight_id:
+            seen_ids.add(flight_id)
+        items.append((format_report_option(overflight, active=False), overflight))
+
+    # Disambiguate duplicate labels (rare: same callsign/time).
+    counts: dict[str, int] = {}
+    for label, _ in items:
+        counts[label] = counts.get(label, 0) + 1
+    if any(n > 1 for n in counts.values()):
+        seen_label: dict[str, int] = {}
+        unique: list[tuple[str, dict[str, Any]]] = []
+        for label, overflight in items:
+            if counts[label] > 1:
+                seen_label[label] = seen_label.get(label, 0) + 1
+                short = str(overflight.get("id") or overflight.get("icao24") or "")[:8]
+                label = f"{label} · {short}"
+            unique.append((label, overflight))
+        return unique
+    return items
+
+
+def find_overflight_by_report_label(
+    store: dict[str, Any],
+    label: str,
+    *,
+    recent_limit: int = 20,
+) -> dict[str, Any] | None:
+    needle = (label or "").strip()
+    if not needle or needle.startswith("—"):
+        return None
+    for option_label, overflight in list_reportable_overflights(
+        store, recent_limit=recent_limit
+    ):
+        if option_label == needle:
+            return overflight
+    return None
+
+
+def _disturbance_sort_key(overflight: dict[str, Any]) -> tuple[float, float]:
+    """Lower altitude + closer distance = more likely the plane you hear."""
+    alt = overflight.get("min_altitude_ft")
+    if not isinstance(alt, int):
+        alt = overflight.get("last_altitude_ft")
+    if not isinstance(alt, int):
+        alt = overflight.get("closest_altitude_ft")
+    dist = overflight.get("closest_distance_km")
+    if not isinstance(dist, (int, float)):
+        dist = overflight.get("last_distance_km")
+    alt_key = float(alt) if isinstance(alt, int) else 1e9
+    dist_key = float(dist) if isinstance(dist, (int, float)) else 1e9
+    return (alt_key, dist_key)
+
+
+def pick_relevant_disturbance_overflight(
+    store: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    recent_minutes: int = 15,
+) -> dict[str, Any] | None:
+    """Auto-pick the flight most likely causing the disturbance (no UI select).
+
+    Preference:
+    1) currently active overflights
+    2) completed within the last ``recent_minutes``
+    Within a set: loud/audible/corridor first, then lowest altitude, then closest.
+    """
+    candidates = list(iter_active_overflights(store))
+    if not candidates:
+        cutoff = time.time() - max(1, recent_minutes) * 60
+        for item in reversed(list(store.get("completed") or [])):
+            end = item.get("overflight_end") or item.get("closest_at")
+            if not end:
+                continue
+            try:
+                if parse_iso(str(end)).timestamp() < cutoff:
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+            candidates.append(item)
+
+    if not candidates:
+        return None
+
+    def rank(item: dict[str, Any]) -> tuple[int, float, float]:
+        if overflight_matches_calibration(config, item, "loud"):
+            tier = 0
+        elif overflight_matches_calibration(config, item, "audible"):
+            tier = 1
+        elif overflight_matches_calibration(config, item, "corridor"):
+            tier = 2
+        else:
+            tier = 3
+        alt_key, dist_key = _disturbance_sort_key(item)
+        return (tier, alt_key, dist_key)
+
+    return min(candidates, key=rank)
+
+
+def report_overflight_too_loud(
+    config: dict[str, Any],
+    overflight: dict[str, Any],
+    email_log: Path,
+    *,
+    source: str = "dashboard",
+) -> dict[str, Any]:
+    """Mark a flight as user-reported disturbance and force-send a complaint email.
+
+    Bypasses sampling / schedule / quota. Always stores calibration feedback fields.
+    Returns a small status dict for HA sensors/logs.
+    """
+    overflight["user_feedback"] = "too_loud"
+    overflight["feedback_at"] = utc_now_iso()
+    overflight["feedback_source"] = source
+    attach_weather(overflight, phase="feedback")
+
+    when_raw = (
+        overflight.get("closest_at")
+        or overflight.get("overflight_end")
+        or overflight.get("updated_at")
+        or utc_now_iso()
+    )
+    when = parse_iso(str(when_raw)) if when_raw else datetime.now(timezone.utc)
+    slot = find_email_slot(config, when) or pick_any_complaint_slot(config)
+    if slot is None:
+        slot = {"id": "manual", "templates": []}
+    template = pick_complaint_template(slot) or {
+        "tone": "manual",
+        "body": (
+            "hiermit möchte ich einen besonders störenden Überflug melden."
+        ),
+    }
+    recipient = pick_complaint_recipient(config)
+    delivery = email_delivery_addresses(config)
+    bcc = complaint_bcc_emails(config)
+    slot_id = str(slot.get("id") or "manual")
+
+    overflight["email_recipient"] = recipient.get("email")
+    overflight["email_recipients"] = delivery
+    overflight["email_delivery"] = delivery
+    overflight["email_bcc"] = bcc
+    overflight["email_slot_id"] = slot_id
+    overflight["email_tone"] = template.get("tone") or "manual"
+    overflight.pop("email_skip_reason", None)
+    reason = build_email_reason(
+        config,
+        overflight,
+        slot=slot,
+        template=template,
+        recipient=recipient,
+    )
+    overflight["email_reason"] = f"Manuell gemeldet · {reason}"
+    overflight["email_manual"] = True
+    overflight["email_sent"] = True
+    overflight["email_sent_at"] = utc_now_iso()
+
+    subject, body = format_complaint_email(
+        config,
+        overflight,
+        slot=slot,
+        template=template,
+        recipient=recipient,
+    )
+    try:
+        send_email_poc(config, overflight, subject=subject, body=body, email_log=email_log)
+        ok = True
+        error = None
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        error = str(exc)
+        log(f"E-MAIL-FEHLER (manuell) {overflight.get('callsign')}: {exc}")
+        # Keep feedback for calibration even if SMTP fails; allow retry of mail.
+        overflight["email_sent"] = False
+        overflight["email_sent_at"] = None
+        overflight.pop("email_recipients", None)
+        overflight.pop("email_bcc", None)
+
+    callsign = (overflight.get("callsign") or overflight.get("icao24") or "?").strip()
+    return {
+        "ok": ok,
+        "error": error,
+        "callsign": callsign,
+        "overflight_id": overflight.get("id"),
+        "feedback_at": overflight.get("feedback_at"),
+        "email_reason": overflight.get("email_reason"),
+        "subject": subject if ok else None,
+    }
+
+
+def recent_feedback_log(
+    store: dict[str, Any],
+    *,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    """Rows of user-reported too_loud overflights for calibration / dashboard."""
+    rows: list[dict[str, Any]] = []
+    for item in reversed(list(store.get("completed") or [])):
+        if item.get("user_feedback") != "too_loud":
+            continue
+        dist = item.get("closest_distance_km")
+        alt = item.get("min_altitude_ft")
+        if not isinstance(alt, int):
+            alt = item.get("closest_altitude_ft")
+        weather = preferred_weather(item) or item.get("weather_at_feedback")
+        rows.append(
+            {
+                "when": format_email_sent_when(
+                    {**item, "email_sent_at": item.get("feedback_at")}
+                ),
+                "callsign": (item.get("callsign") or item.get("icao24") or "?").strip(),
+                "distance_km": dist,
+                "altitude_ft": alt,
+                "source": item.get("feedback_source") or "?",
+                "emailed": bool(email_was_delivered(item)),
+                "id": item.get("id"),
+                "weather": weather,
+                "weather_brief": format_weather_brief(
+                    weather if isinstance(weather, dict) else None
+                ),
+            }
+        )
+        if len(rows) >= limit:
+            break
+    # Active reports not yet in completed.
+    for item in iter_active_overflights(store):
+        if item.get("user_feedback") != "too_loud":
+            continue
+        if any(r.get("id") == item.get("id") for r in rows):
+            continue
+        dist = item.get("closest_distance_km")
+        alt = item.get("min_altitude_ft")
+        if not isinstance(alt, int):
+            alt = item.get("closest_altitude_ft")
+        weather = preferred_weather(item) or item.get("weather_at_feedback")
+        rows.insert(
+            0,
+            {
+                "when": format_email_sent_when(
+                    {**item, "email_sent_at": item.get("feedback_at")}
+                ),
+                "callsign": (item.get("callsign") or item.get("icao24") or "?").strip(),
+                "distance_km": dist,
+                "altitude_ft": alt,
+                "source": item.get("feedback_source") or "?",
+                "emailed": bool(email_was_delivered(item)),
+                "id": item.get("id"),
+                "weather": weather,
+                "weather_brief": format_weather_brief(
+                    weather if isinstance(weather, dict) else None
+                ),
+            },
+        )
+    return rows[:limit]
+
+
+def process_emails(config: dict[str, Any], store: dict[str, Any], email_log: Path) -> None:
+    if not emails_enabled(config):
+        return
+    delay_minutes = int(email_config(config).get("delay_after_overflight_minutes", 10))
+    sampling = email_config(config).get("sampling") or {}
+    probability = float(sampling.get("probability", 0.2))
+    max_per_slot = int(sampling.get("max_per_slot_per_day", 1))
+    process_from_raw = str(email_config(config).get("process_from") or "").strip()
+    process_from = parse_iso(process_from_raw) if process_from_raw else None
+    now = time.time()
+    today = local_today()
+
+    for overflight in store["completed"]:
+        if overflight.get("email_sent"):
+            continue
+        end = overflight.get("overflight_end")
+        if not end:
+            continue
+        end_dt = parse_iso(end)
+        end_ts = end_dt.timestamp()
+        if process_from is not None and end_dt < process_from:
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "before_process_from"
+            continue
+        suppressed, presence_reason = email_suppressed_due_to_presence(config, _state_sink)
+        if suppressed:
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "home_presence"
+            overflight["email_skip_detail"] = presence_reason
+            continue
+        if now - end_ts < delay_minutes * 60:
+            continue
+        if not overflight_is_email_candidate(config, overflight):
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "not_loud_or_corridor"
+            continue
+
+        when = parse_iso(overflight.get("closest_at") or end)
+        slot = find_email_slot(config, when)
+        if slot is None:
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "no_slot"
+            continue
+        if not slot_schedule_allows(slot, config, when):
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "schedule"
+            continue
+
+        slot_id = str(slot.get("id") or "default")
+        if emails_sent_in_slot_today(store, slot_id, today) >= max_per_slot:
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "slot_quota"
+            continue
+        if random.random() >= max(0.0, min(1.0, probability)):
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "sample_miss"
+            continue
+
+        template = pick_complaint_template(slot)
+        if template is None:
+            overflight["email_sent"] = True
+            overflight["email_sent_at"] = utc_now_iso()
+            overflight["email_skip_reason"] = "no_template"
+            continue
+
+        recipient = pick_complaint_recipient(config)
+        delivery = email_delivery_addresses(config)
+        bcc = complaint_bcc_emails(config)
+        overflight["email_recipient"] = recipient.get("email")
+        overflight["email_recipients"] = delivery
+        overflight["email_delivery"] = delivery
+        overflight["email_bcc"] = bcc
+        overflight["email_slot_id"] = slot_id
+        overflight["email_tone"] = template.get("tone")
+        overflight["email_reason"] = build_email_reason(
+            config,
+            overflight,
+            slot=slot,
+            template=template,
+            recipient=recipient,
+        )
+        overflight["email_sent"] = True
+        overflight["email_sent_at"] = utc_now_iso()
+        subject, body = format_complaint_email(
+            config,
+            overflight,
+            slot=slot,
+            template=template,
+            recipient=recipient,
+        )
+        try:
+            send_email_poc(config, overflight, subject=subject, body=body, email_log=email_log)
+        except Exception as exc:
+            log(f"E-MAIL-FEHLER {overflight.get('callsign')}: {exc}")
+            overflight["email_sent"] = False
+            overflight["email_sent_at"] = None
+            overflight.pop("email_slot_id", None)
+            overflight.pop("email_tone", None)
+            overflight.pop("email_reason", None)
+            overflight.pop("email_recipient", None)
+            overflight.pop("email_delivery", None)
+            overflight.pop("email_recipients", None)
+            overflight.pop("email_bcc", None)
 
 
 def complete_overflight(overflight: dict[str, Any]) -> dict[str, Any]:
@@ -1006,10 +2310,13 @@ def finalize_overflight(
     if not overflight_was_airborne(finished):
         log(f"SKIP   {format_trace(finished, ac)} (nur Boden, verworfen)")
         return
+    attach_weather(finished, phase="closest", only_if_missing=True)
+    attach_weather(finished, phase="end")
     if should_keep_overflight(finished, config):
         store["completed"].append(finished)
         log(f"{label:<6} {format_trace(finished, ac)}")
         log_alert_rules(config, finished, ac)
+        write_track_summary(finished, event="end")
         return
     if muc_filter_enabled(config):
         if finished.get("muc_related") is False:
@@ -1021,6 +2328,7 @@ def finalize_overflight(
     store["completed"].append(finished)
     log(f"{label:<6} {format_trace(finished, ac)}")
     log_alert_rules(config, finished, ac)
+    write_track_summary(finished, event="end")
 
 
 def maybe_enrich_active(
@@ -1093,6 +2401,7 @@ def process_detection(
     opensky: OpenSkyClient,
 ) -> set[str]:
     dedup_window = config["detection"]["dedup_window_minutes"]
+    miss_limit = exit_miss_polls(config)
     seen: dict[str, dict[str, Any]] = {}
     for raw in aircraft:
         ac = normalize_aircraft(raw, config)
@@ -1116,6 +2425,7 @@ def process_detection(
         if icao24 in store["active"]:
             overflight = store["active"][icao24]
             update_closest(overflight, ac)
+            maybe_log_track_sample(config, overflight, ac)
             active_logs.append((overflight, ac))
             continue
         if icao24 in store.get("candidates", {}):
@@ -1127,21 +2437,39 @@ def process_detection(
             and is_airborne(ac)
         )
         if is_new_entry or is_init_catchup:
-            if recently_completed(store, icao24, dedup_window):
+            recent = find_recent_completed(store, icao24, dedup_window)
+            if recent is not None and meaningful_near_pass(recent, config):
+                continue
+            if recent is not None and not meaningful_near_pass(recent, config):
+                reopen_completed_overflight(store, recent, ac)
+                active_logs.append((store["active"][icao24], ac))
                 continue
             label = "NEU+" if is_init_catchup else "NEU"
             register_overflight_entry(icao24, ac, store, config, opensky, label=label)
 
+    track_limit = track_log_distance_km(config)
     for overflight, ac in sorted(active_logs, key=lambda item: altitude_sort_key(item[1].get("altitude_ft"))):
-        log(f"AKTIV  {format_trace(overflight, ac)}")
+        dist = ac.get("distance_km")
+        # Avoid AKTIV spam for distant cruise traffic; near passes stay visible.
+        if isinstance(dist, (int, float)) and dist <= track_limit:
+            log(f"AKTIV  {format_trace(overflight, ac)}")
 
     process_candidates(config, store, seen, opensky)
 
     finished_ids: list[str] = []
     for icao24, overflight in list(store["active"].items()):
-        if icao24 not in seen:
-            finalize_overflight(overflight, store, config, opensky, label="ENDE")
-            finished_ids.append(icao24)
+        if icao24 in seen:
+            continue
+        misses = int(overflight.get("miss_polls") or 0) + 1
+        overflight["miss_polls"] = misses
+        if misses < miss_limit:
+            log(
+                f"LÜCKE  {format_trace(overflight)} "
+                f"(ADS-B fehlt {misses}/{miss_limit}, warte)"
+            )
+            continue
+        finalize_overflight(overflight, store, config, opensky, label="ENDE")
+        finished_ids.append(icao24)
 
     for icao24 in finished_ids:
         del store["active"][icao24]
@@ -1152,37 +2480,6 @@ def process_detection(
 def process_enrichment(config: dict[str, Any], store: dict[str, Any], opensky: OpenSkyClient) -> None:
     process_pending_verification(config, store)
     process_lazy_enrichment(config, store, opensky)
-
-
-def emails_enabled(config: dict[str, Any]) -> bool:
-    return bool(config.get("email", {}).get("enabled", False))
-
-
-def process_emails(config: dict[str, Any], store: dict[str, Any], email_log: Path) -> None:
-    if not emails_enabled(config):
-        return
-    delay_minutes = config["email"]["delay_after_overflight_minutes"]
-    now = time.time()
-    for overflight in store["completed"]:
-        if overflight.get("email_sent"):
-            continue
-        end = overflight.get("overflight_end")
-        if not end:
-            continue
-        if now < parse_iso(end).timestamp() + delay_minutes * 60:
-            continue
-        rules = evaluate_rules(config, overflight)
-        overflight["triggered_rules"] = rules
-        if rules:
-            send_email_poc(config, overflight, rules, email_log)
-        else:
-            log(
-                f"KEIN MAIL {overflight.get('callsign') or overflight['icao24']:8} "
-                f"(keine Regel ausgelöst)"
-            )
-        overflight["email_sent"] = True
-        overflight["email_sent_at"] = utc_now_iso()
-        overflight["updated_at"] = utc_now_iso()
 
 
 def print_status(config: dict[str, Any], store: dict[str, Any]) -> None:
@@ -1213,13 +2510,90 @@ def collect_statistics(config: dict[str, Any], store: dict[str, Any]) -> dict[st
 def calibration_settings(config: dict[str, Any]) -> dict[str, float | int]:
     cal = config.get("calibration", {})
     return {
-        "corridor_distance_km_lt": cal.get("corridor_distance_km_lt", 8),
+        "corridor_distance_km_lt": cal.get("corridor_distance_km_lt", 4),
         "corridor_altitude_ft_lt": cal.get("corridor_altitude_ft_lt", 10000),
-        "loud_distance_km_lt": cal.get("loud_distance_km_lt", 6),
-        "loud_altitude_ft_lt": cal.get("loud_altitude_ft_lt", 8000),
-        "audible_distance_km_lt": cal.get("audible_distance_km_lt", 6),
-        "audible_altitude_ft_lt": cal.get("audible_altitude_ft_lt", 12000),
+        # Near band (UAE5T-like mid climb should stay out of "loud")
+        "loud_distance_km_lt": cal.get("loud_distance_km_lt", 4),
+        "loud_altitude_ft_lt": cal.get("loud_altitude_ft_lt", 4500),
+        # Far/very-low band (ENT6631-like: farther but much lower = louder)
+        "loud_far_distance_km_lt": cal.get("loud_far_distance_km_lt", 12),
+        "loud_far_altitude_ft_lt": cal.get("loud_far_altitude_ft_lt", 2000),
+        "audible_distance_km_lt": cal.get("audible_distance_km_lt", 8),
+        "audible_altitude_ft_lt": cal.get("audible_altitude_ft_lt", 10000),
+        "audible_far_distance_km_lt": cal.get("audible_far_distance_km_lt", 12),
+        "audible_far_altitude_ft_lt": cal.get("audible_far_altitude_ft_lt", 5000),
     }
+
+
+def calibration_pass_bands(
+    config: dict[str, Any],
+    kind: str,
+) -> list[tuple[float, float]]:
+    """Return (distance_km_lt, altitude_ft_lt) bands; any matching sample counts."""
+    cal = calibration_settings(config)
+    if kind == "loud":
+        bands = [
+            (float(cal["loud_distance_km_lt"]), float(cal["loud_altitude_ft_lt"])),
+            (float(cal["loud_far_distance_km_lt"]), float(cal["loud_far_altitude_ft_lt"])),
+        ]
+    elif kind == "audible":
+        bands = [
+            (float(cal["audible_distance_km_lt"]), float(cal["audible_altitude_ft_lt"])),
+            (
+                float(cal["audible_far_distance_km_lt"]),
+                float(cal["audible_far_altitude_ft_lt"]),
+            ),
+        ]
+    elif kind == "corridor":
+        bands = [
+            (
+                float(cal["corridor_distance_km_lt"]),
+                float(cal["corridor_altitude_ft_lt"]),
+            )
+        ]
+    else:
+        raise ValueError(f"Unknown calibration kind: {kind}")
+    # Drop duplicate / empty bands
+    uniq: list[tuple[float, float]] = []
+    for band in bands:
+        if band[0] <= 0 or band[1] <= 0:
+            continue
+        if band not in uniq:
+            uniq.append(band)
+    return uniq
+
+
+def overflight_matches_calibration(
+    config: dict[str, Any],
+    overflight: dict[str, Any],
+    kind: str,
+) -> bool:
+    return any(
+        overflight_had_pass(
+            overflight,
+            distance_km_lt=dist,
+            altitude_ft_lt=alt,
+        )
+        for dist, alt in calibration_pass_bands(config, kind)
+    )
+
+
+def format_calibration_thresholds_line(config: dict[str, Any]) -> str:
+    cal = calibration_settings(config)
+    loud_bits = [
+        f"≤{d:g} km / <{a:g} ft"
+        for d, a in calibration_pass_bands(config, "loud")
+    ]
+    audible_bits = [
+        f"≤{d:g} km / <{a:g} ft"
+        for d, a in calibration_pass_bands(config, "audible")
+    ]
+    return (
+        f"Korridor ≤{cal['corridor_distance_km_lt']} km / "
+        f"<{cal['corridor_altitude_ft_lt']} ft · "
+        f"Laut {' oder '.join(loud_bits)} · "
+        f"Hörbar {' oder '.join(audible_bits)}"
+    )
 
 
 def bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -1269,10 +2643,13 @@ def near_corridor_distance(overflight: dict[str, Any], config: dict[str, Any]) -
 
 def in_corridor(overflight: dict[str, Any], config: dict[str, Any]) -> bool:
     cal = calibration_settings(config)
-    if not near_corridor_distance(overflight, config):
+    if not overflight_in_radius_and_air(overflight, config):
         return False
-    alt = overflight.get("closest_altitude_ft")
-    return isinstance(alt, int) and alt < cal["corridor_altitude_ft_lt"]
+    return overflight_had_pass(
+        overflight,
+        distance_km_lt=float(cal["corridor_distance_km_lt"]),
+        altitude_ft_lt=float(cal["corridor_altitude_ft_lt"]),
+    )
 
 
 _LAZY_ENRICHMENT_LAST_RUN: float = 0.0
@@ -1364,9 +2741,13 @@ def process_lazy_enrichment(
         seen.add(flight_id)
         candidates.append(overflight)
 
-    for overflight in store.get("active", {}).values():
+    for overflight in iter_active_overflights(store):
         consider(overflight)
-    for overflight in store.get("candidates", {}).values():
+    for overflight in (
+        list(store.get("candidates", {}).values())
+        if isinstance(store.get("candidates"), dict)
+        else []
+    ):
         consider(overflight)
     for overflight in store.get("pending_verification", []):
         consider(overflight)
@@ -1444,20 +2825,10 @@ def collect_corridor_statistics(
     near = [o for o in overflights if near_corridor_distance(o, config)]
     corridor = [o for o in near if in_corridor(o, config)]
     loud = [
-        o
-        for o in overflights
-        if isinstance(o.get("closest_distance_km"), (int, float))
-        and isinstance(o.get("closest_altitude_ft"), int)
-        and o["closest_distance_km"] <= cal["loud_distance_km_lt"]
-        and o["closest_altitude_ft"] < cal["loud_altitude_ft_lt"]
+        o for o in overflights if overflight_matches_calibration(config, o, "loud")
     ]
     audible = [
-        o
-        for o in overflights
-        if isinstance(o.get("closest_distance_km"), (int, float))
-        and isinstance(o.get("closest_altitude_ft"), int)
-        and o["closest_distance_km"] <= cal["audible_distance_km_lt"]
-        and o["closest_altitude_ft"] < cal["audible_altitude_ft_lt"]
+        o for o in overflights if overflight_matches_calibration(config, o, "audible")
     ]
     muc_corridor = [
         o
@@ -1465,7 +2836,11 @@ def collect_corridor_statistics(
         if o.get("departure_icao") == muc_icao(config) or o.get("muc_related") is True
     ]
 
-    alts = [o["closest_altitude_ft"] for o in corridor if isinstance(o.get("closest_altitude_ft"), int)]
+    alts = [
+        o.get("min_altitude_ft", o.get("closest_altitude_ft"))
+        for o in corridor
+        if isinstance(o.get("min_altitude_ft", o.get("closest_altitude_ft")), int)
+    ]
     dists = [
         float(o["closest_distance_km"])
         for o in corridor
@@ -1528,8 +2903,13 @@ def collect_corridor_statistics(
             "corridor_altitude_ft_lt": cal["corridor_altitude_ft_lt"],
             "loud_distance_km_lt": cal["loud_distance_km_lt"],
             "loud_altitude_ft_lt": cal["loud_altitude_ft_lt"],
+            "loud_far_distance_km_lt": cal["loud_far_distance_km_lt"],
+            "loud_far_altitude_ft_lt": cal["loud_far_altitude_ft_lt"],
             "audible_distance_km_lt": cal["audible_distance_km_lt"],
             "audible_altitude_ft_lt": cal["audible_altitude_ft_lt"],
+            "audible_far_distance_km_lt": cal["audible_far_distance_km_lt"],
+            "audible_far_altitude_ft_lt": cal["audible_far_altitude_ft_lt"],
+            "thresholds_line": format_calibration_thresholds_line(config),
         },
         "airborne_total": len(overflights),
         "corridor_total": len(corridor),
@@ -1614,14 +2994,22 @@ def run_once(
     email_log: Path,
     error_log: ErrorLog,
     previous_icaos: set[str] | None,
+    track_log: TrackLog | None = None,
 ) -> set[str]:
-    aircraft = fetch_adsb_aircraft(config, error_log)
-    log(f"POLL   adsb.lol → {len(aircraft)} Flugzeuge im Radius")
-    current_icaos = process_detection(config, store, aircraft, previous_icaos, opensky)
-    process_enrichment(config, store, opensky)
-    process_emails(config, store, email_log)
-    print_status(config, store)
-    return current_icaos
+    global _track_log
+    previous_track = _track_log
+    if track_log is not None:
+        _track_log = track_log
+    try:
+        aircraft = fetch_adsb_aircraft(config, error_log)
+        log(f"POLL   adsb.lol → {len(aircraft)} Flugzeuge im Radius")
+        current_icaos = process_detection(config, store, aircraft, previous_icaos, opensky)
+        process_enrichment(config, store, opensky)
+        process_emails(config, store, email_log)
+        print_status(config, store)
+        return current_icaos
+    finally:
+        _track_log = previous_track
 
 
 def merge_config(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
@@ -1655,7 +3043,11 @@ class OverflightMonitorRunner:
         self.db_path = resolve_path(self.config, "database")
         self.email_log = resolve_path(self.config, "email_log")
         self.error_log_path = resolve_path(self.config, "error_log")
+        self.track_log_path = resolve_path(
+            self.config, "track_log", default="data/track.jsonl"
+        )
         self.error_log = ErrorLog(self.error_log_path)
+        self.track_log = TrackLog(self.track_log_path)
         self.store = load_store(self.db_path) if self.persist == "file" else empty_store()
         self._new_completed: list[dict[str, Any]] = []
         opensky_cfg = self.config.get("opensky", {})
@@ -1681,6 +3073,7 @@ class OverflightMonitorRunner:
                 self.email_log,
                 self.error_log,
                 self.previous_icaos,
+                track_log=self.track_log,
             )
         except Exception as exc:
             self.error_log.write(f"Unerwarteter Fehler im Poll-Zyklus: {exc}")
@@ -1699,7 +3092,7 @@ class OverflightMonitorRunner:
         return items
 
     def active_overflights(self) -> list[dict[str, Any]]:
-        return list(self.store.get("active", {}).values())
+        return iter_active_overflights(self.store)
 
     def last_completed(self) -> dict[str, Any] | None:
         completed = self.store.get("completed", [])
@@ -1714,5 +3107,3 @@ class OverflightMonitorRunner:
 
 # Backward-compatible alias for existing AppDaemon deployments.
 PoingAirRunner = OverflightMonitorRunner
-
-
