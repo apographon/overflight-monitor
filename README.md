@@ -1,6 +1,6 @@
 # Overflight Monitor
 
-Generischer Überflug-Monitor für Home Assistant. Die App erkennt Flüge im konfigurierbaren Radius, speichert sie, zeigt sie im Dashboard und kann optional Benachrichtigungen, Feedback und E-Mails auslösen.
+Generischer Überflug-Monitor für Home Assistant. Die App erkennt Flüge im konfigurierbaren Radius, speichert sie, zeigt sie im Dashboard und kann optional Benachrichtigungen, den "zu laut"-Feedback-Button und E-Mails auslösen.
 
 ## Kurzüberblick
 

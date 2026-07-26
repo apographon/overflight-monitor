@@ -6,7 +6,7 @@
 
 ## Ziel
 
-Das System erkennt und protokolliert Flugzeuge in hörbarer Nähe, speichert die Ereignisse dauerhaft und stellt sie in Home Assistant bereit. Optional können Benachrichtigungen, E-Mails und Feedback-Mechanismen ergänzt werden.
+Das System erkennt und protokolliert Flugzeuge in hörbarer Nähe, speichert die Ereignisse dauerhaft und stellt sie in Home Assistant bereit. Optional können Benachrichtigungen, E-Mails und ein "zu laut"-Feedback-Button ergänzt werden.
 
 ## Funktionale Anforderungen
 

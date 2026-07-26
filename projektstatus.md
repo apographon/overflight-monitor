@@ -9,7 +9,7 @@
 - Erkennung, Persistenz und Dashboard sind umgesetzt
 - Die App läuft als AppDaemon-Integration
 - Push-Benachrichtigungen sind über `notify_service` angebunden
-- Feedback "zu laut" wird über Dashboard/Helper gespeichert und im Verlauf angezeigt
+- Feedback über den "zu laut"-Button wird über Dashboard/Helper gespeichert und im Verlauf angezeigt
 - Die E-Mail-Logik ist konfigurierbar, inkl. Präsenzlogik und Kill-Switch
 - Die Doku ist auf generische Beispiele umgestellt
 
