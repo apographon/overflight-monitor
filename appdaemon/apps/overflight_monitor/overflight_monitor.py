@@ -1,0 +1,1900 @@
+"""
+Overflight Monitor AppDaemon app – 24/7 Überflug-Monitor für Home Assistant.
+
+Lädt die Engine aus apps/overflight_monitor/engine/overflight_monitor.py (siehe appdaemon/install.sh).
+
+Persistenz (Home Assistant):
+- Abgeschlossene Überflüge landen im HA-Recorder (`sensor.<prefix>_flight` + Event)
+  und dauerhaft in `/homeassistant/.storage/{storage_basename}`.
+- Statistik/Korridor beziehen sich auf den lokalen Kalendertag (Europe/Berlin).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+
+import hassapi as hass
+
+
+def _load_engine_module(engine_dir: Path) -> Any:
+    engine_path = engine_dir / "overflight_monitor.py"
+    if not engine_path.is_file():
+        raise FileNotFoundError(f"Overflight Monitor engine nicht gefunden: {engine_path}")
+    spec = importlib.util.spec_from_file_location("overflight_monitor_engine", engine_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Overflight Monitor engine konnte nicht geladen werden: {engine_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_long_term_storage_module(engine_dir: Path) -> Any:
+    module_path = engine_dir / "long_term_storage.py"
+    if not module_path.is_file():
+        raise FileNotFoundError(
+            f"Long-term storage module nicht gefunden: {module_path}"
+        )
+    spec = importlib.util.spec_from_file_location(
+        "overflight_monitor_long_term_storage",
+        module_path,
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(
+            f"Long-term storage module konnte nicht geladen werden: {module_path}"
+        )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _find_engine_dir(app_dir: Path) -> Path:
+    candidates = [
+        app_dir / "engine",
+        app_dir.parent.parent.parent / "engine",
+    ]
+    for candidate in candidates:
+        if (candidate / "overflight_monitor.py").is_file():
+            return candidate
+    raise FileNotFoundError(
+        "Overflight Monitor engine not found. Bitte appdaemon/install.sh auf Home Assistant ausführen."
+    )
+
+
+class OverflightMonitor(hass.Hass):
+    # Fixed slots so the Lovelace map card can list stable entity IDs.
+    MAP_SLOTS = 16
+
+    def initialize(self) -> None:
+        # Avoid assigning self.app_dir — AppDaemon 4.5+ exposes that as a read-only property.
+        print(f"OVERFLIGHT_INIT {__file__}", flush=True)
+        self.install_dir = Path(
+            self.args.get("app_dir", str(Path(__file__).resolve().parent))
+        )
+        self.project_dir = Path(self.args.get("project_dir", str(self.install_dir)))
+        engine_dir = _find_engine_dir(self.install_dir)
+        self.engine = _load_engine_module(engine_dir)
+        self.log(
+            f"Source: {__file__} | install_dir={self.install_dir} | project_dir={self.project_dir} | engine_dir={engine_dir}"
+        )
+
+        # Path only anchors engine_dir; loader prefers base+site over legacy monolith.
+        config_path = Path(self.args.get("config", str(engine_dir / "config.site.json")))
+        config_overrides: dict[str, Any] = {}
+
+        opensky_id = self.args.get("opensky_client_id", "").strip()
+        opensky_secret = self.args.get("opensky_client_secret", "").strip()
+        if opensky_id and opensky_secret:
+            config_overrides["opensky"] = {
+                "client_id": opensky_id,
+                "client_secret": opensky_secret,
+            }
+
+        poll_override = self.args.get("poll_interval")
+        if poll_override is not None:
+            config_overrides.setdefault("detection", {})["poll_interval_seconds"] = int(poll_override)
+
+        if self.args.get("paths"):
+            config_overrides["paths"] = dict(self.args["paths"])
+
+        email_overrides: dict[str, Any] = {}
+        kill_switch_entity = str(
+            self.args.get("email_kill_switch_entity") or ""
+        ).strip()
+        if kill_switch_entity:
+            email_overrides["kill_switch_entity"] = kill_switch_entity
+        external_communication_entity = str(
+            self.args.get("email_external_communication_entity") or ""
+        ).strip()
+        if external_communication_entity:
+            email_overrides[
+                "external_communication_entity"
+            ] = external_communication_entity
+        dry_run_entity = str(
+            self.args.get("email_dry_run_entity")
+            or self.args.get("email_internal_communication_entity")
+            or ""
+        ).strip()
+        presence_mode = str(self.args.get("email_presence_mode") or "").strip()
+        presence_entity = str(self.args.get("email_presence_entity") or "").strip()
+        presence_home_states = self.args.get("email_presence_home_states")
+        if presence_mode or presence_entity or presence_home_states is not None:
+            presence_cfg: dict[str, Any] = {}
+            if presence_mode:
+                presence_cfg["mode"] = presence_mode
+            if presence_entity:
+                presence_cfg["entity"] = presence_entity
+            if presence_home_states is not None:
+                presence_cfg["home_states"] = presence_home_states
+            email_overrides["presence"] = presence_cfg
+        if dry_run_entity:
+            email_overrides["internal_communication_entity"] = dry_run_entity
+            email_overrides["dry_run_entity"] = dry_run_entity
+        if email_overrides:
+            config_overrides.setdefault("email", {}).update(email_overrides)
+
+        self.engine.configure_sinks(
+            log_fn=self._log_engine,
+            alert_fn=self._on_alert,
+            state_fn=self.get_state,
+            project_dir=self.project_dir,
+        )
+
+        self.runner = self.engine.OverflightMonitorRunner(
+            config_path,
+            engine_dir=engine_dir,
+            project_dir=self.project_dir,
+            config_overrides=config_overrides or None,
+            persist="ha",
+        )
+        site = self.runner.site_status
+        self.log(
+            f"Site-Config: mode={self.runner.config_mode} status={site.code} "
+            f"location={site.location_name!r} "
+            f"lat={site.latitude} lon={site.longitude} "
+            f"texts={site.texts_file!r}"
+        )
+        if not site.ok:
+            self.log(
+                f"Site-Config gesperrt ({site.code}): {site.detail} — ADS-B bleibt aus",
+                level="ERROR",
+            )
+        if dry_run_entity:
+            email_cfg = self.runner.config.setdefault("email", {})
+            email_cfg["internal_communication_entity"] = dry_run_entity
+            email_cfg["dry_run_entity"] = dry_run_entity
+            dry_run_cfg = email_cfg.get("dry_run")
+            if not isinstance(dry_run_cfg, dict):
+                dry_run_cfg = {}
+                email_cfg["dry_run"] = dry_run_cfg
+            dry_run_cfg["entity"] = dry_run_entity
+            internal_cfg = email_cfg.get("internal")
+            if not isinstance(internal_cfg, dict):
+                internal_cfg = {}
+                email_cfg["internal"] = internal_cfg
+            internal_cfg["entity"] = dry_run_entity
+            # Keep internal recipient list from legacy dry_run.to when present.
+            if dry_run_cfg.get("to") and not internal_cfg.get("to"):
+                internal_cfg["to"] = dry_run_cfg.get("to")
+
+        # No fallback to the push service: complaint mail must be explicit.
+        self.email_notify_service = str(
+            self.args.get("email_notify_service") or ""
+        ).strip()
+        # Legacy SMTP notify action that accepts email addresses in `target`
+        # (needed for external recipients). Service slug comes from the HA SMTP
+        # External SMTP notify entity (override in apps.yaml; no personal default).
+        self.email_external_notify_service = str(
+            self.args.get("email_external_notify_service")
+            or "notify.overflight_monitor_external"
+        ).strip()
+        self.email_trigger_entity = (
+            self.args.get("email_trigger_entity")
+            or "input_button.overflight_monitor_hat_gestort"
+        ).strip()
+        self.entity_prefix = self.args.get("entity_prefix", "sensor.overflight_monitor").rstrip(".")
+        self.display_name = (self.args.get("display_name") or "Overflight Monitor").strip()
+        self.app_slug = (self.args.get("app_slug") or "").strip() or self._slug_from_entity_prefix(self.entity_prefix)
+        self.storage_basename = (self.args.get("storage_basename") or "").strip() or f"{self.app_slug}_overflights"
+        raw_slots = self.args.get("map_slots", self.MAP_SLOTS)
+        try:
+            slots = int(raw_slots)
+        except (TypeError, ValueError):
+            slots = self.MAP_SLOTS
+        # 0 / negative accidentally disables the map — fall back to default.
+        self.map_slots = slots if slots > 0 else self.MAP_SLOTS
+        self._map_slot_for_icao: dict[str, int] = {}
+        self._icao_for_slot: dict[int, str] = {}
+        self.archive_path = self._resolve_archive_path()
+        self._archived_ids: set[str] = set()
+        self.long_term_archive: Any = None
+        self._long_term_snapshot_interval_seconds = 24 * 60 * 60
+        self._last_long_term_snapshot_monotonic = 0.0
+        # In-memory debounce for button double-fires before archive persists.
+        self._manual_trigger_lock_flight_id: str | None = None
+        self._manual_trigger_lock_until = None
+
+        completed = self._bootstrap_archive()
+        self._archive_fingerprint = self.engine.archive_fingerprint(completed)
+        self.runner.load_completed(completed)
+        suppressed = self.engine.suppress_pending_emails(self.runner.store)
+        if suppressed:
+            self.log(
+                f"Auto-Mail: {suppressed} historische offene Mail-Schuld unterdrückt "
+                "(kein Nachversand alter Flüge)"
+            )
+            self._persist_archive()
+        self._archived_ids = {str(item.get("id")) for item in completed if item.get("id")}
+        self._initialize_long_term_archive(engine_dir, completed)
+
+        poll_seconds = int(
+            poll_override or self.runner.config["detection"]["poll_interval_seconds"]
+        )
+
+        self.log(
+            f"{self.display_name} gestartet – Poll alle {poll_seconds}s, Persistenz HA "
+            f"({self.archive_path}, {len(completed)} Flüge), "
+            f"E-Mail-Notify: {self.email_notify_service or 'deaktiviert'}, "
+            f"Mail-Button: {self.email_trigger_entity or 'deaktiviert'}, "
+            f"Map-Slots: {self.map_slots}, "
+            f"Args: {sorted(self.args.keys())}"
+        )
+        self.log(
+            "Mail args: "
+            f"email_notify_service={self.args.get('email_notify_service')!r}, "
+            f"email_presence_mode={self.args.get('email_presence_mode')!r}, "
+            f"email_kill_switch_entity={self.args.get('email_kill_switch_entity')!r}"
+        )
+
+        try:
+            self._ensure_map_slots()
+            self._publish_deployed_version()
+            self._publish_site_status()
+            self._publish_email_log()
+            self._ensure_last_feedback()
+            if self.email_trigger_entity:
+                self._register_email_trigger_listener()
+            self._register_email_channel_listeners()
+            self.run_every(self.poll, "now", poll_seconds)
+            self.poll({})
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"{self.display_name} initialize failed: {exc}", level="ERROR")
+            try:
+                self.runner.error_log.write(traceback.format_exc())
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+
+    @staticmethod
+    def _slug_from_entity_prefix(prefix: str) -> str:
+        if "." in prefix:
+            return prefix.split(".", 1)[1]
+        return prefix.replace("-", "_")
+
+    def _tracker_dev_id(self, slot: int) -> str:
+        return f"{self.app_slug}_{slot:02d}"
+
+    def _event_name(self, kind: str) -> str:
+        return f"{self.app_slug}_{kind}"
+
+    def _tracker_active_attr(self) -> str:
+        return f"{self.app_slug}_active"
+
+    def _last_run_entity(self) -> str:
+        return f"{self.entity_prefix}_last_run"
+
+    def _zone_home_distance_km(self) -> float | None:
+        """Distance from configured observer to Home Assistant zone.home, if available."""
+        status = self.runner.site_status
+        if status.latitude is None or status.longitude is None:
+            return None
+        try:
+            home_lat = self.get_state("zone.home", attribute="latitude")
+            home_lon = self.get_state("zone.home", attribute="longitude")
+            if home_lat is None or home_lon is None:
+                attrs = self.get_state("zone.home", attribute="all")
+                if isinstance(attrs, dict):
+                    nested = attrs.get("attributes") if isinstance(attrs.get("attributes"), dict) else attrs
+                    home_lat = nested.get("latitude")
+                    home_lon = nested.get("longitude")
+            home_lat_f = float(home_lat)
+            home_lon_f = float(home_lon)
+        except (TypeError, ValueError, AttributeError, Exception):  # noqa: BLE001
+            return None
+        return round(
+            self.engine.haversine_km(
+                status.latitude,
+                status.longitude,
+                home_lat_f,
+                home_lon_f,
+            ),
+            3,
+        )
+
+    def _publish_site_status(self) -> None:
+        """Publish observer / site-config readiness for the dashboard."""
+        status = self.runner.site_status
+        distance_km = self._zone_home_distance_km()
+        self.set_state(
+            f"{self.entity_prefix}_site",
+            state="ok" if status.ok else status.code,
+            attributes={
+                "friendly_name": f"{self.display_name} Standort",
+                "icon": "mdi:map-marker-check" if status.ok else "mdi:map-marker-alert",
+                "ok": status.ok,
+                "code": status.code,
+                "detail": status.detail,
+                "issues": list(status.issues),
+                "config_mode": status.config_mode or self.runner.config_mode,
+                "location_name": status.location_name,
+                "latitude": status.latitude,
+                "longitude": status.longitude,
+                "reference_airport": status.reference_airport,
+                "texts_file": status.texts_file,
+                "distance_to_zone_home_km": distance_km,
+            },
+        )
+
+    def _publish_email_log(self) -> None:
+        """Publish the newest emails.log lines for the dashboard protocol view."""
+        snapshot = self.engine.read_email_log_tail(self.runner.email_log, limit=40)
+        last_line = snapshot["lines"][-1] if snapshot["lines"] else "empty"
+        self.set_state(
+            f"{self.entity_prefix}_email_log",
+            state=str(snapshot["count"]),
+            attributes={
+                "friendly_name": f"{self.display_name} E-Mail-Protokoll",
+                "icon": "mdi:email-search",
+                "unit_of_measurement": "Zeilen",
+                "shown": snapshot["shown"],
+                "lines": snapshot["lines"],
+                "text": snapshot["text"],
+                "path": snapshot["path"],
+                "last_line": last_line,
+                "updated_at": snapshot["updated_at"],
+            },
+        )
+
+    def _publish_email_guard(self) -> None:
+        """Publish current mail-policy health without changing persisted data."""
+        decision = self.engine.evaluate_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        internal_decision = self.engine.evaluate_internal_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        external_decision = self.engine.evaluate_external_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        email_cfg = self.runner.config.get("email", {})
+        internal_cfg = (
+            email_cfg.get("internal")
+            if isinstance(email_cfg.get("internal"), dict)
+            else email_cfg.get("dry_run") if isinstance(email_cfg.get("dry_run"), dict) else {}
+        )
+        internal_entity = str(
+            email_cfg.get("internal_communication_entity")
+            or (internal_cfg or {}).get("entity")
+            or email_cfg.get("dry_run_entity")
+            or ""
+        ).strip()
+        internal_helper_state = "not_configured"
+        if internal_entity:
+            try:
+                internal_helper_state = str(self.get_state(internal_entity) or "unavailable")
+            except Exception:  # noqa: BLE001
+                internal_helper_state = "unavailable"
+        external_entity = str(email_cfg.get("external_communication_entity") or "").strip()
+        external_helper_state = "not_configured"
+        if external_entity:
+            try:
+                external_helper_state = str(self.get_state(external_entity) or "unavailable")
+            except Exception:  # noqa: BLE001
+                external_helper_state = "unavailable"
+
+        if decision.allowed and internal_decision.internal_allowed and external_decision.external_allowed:
+            delivery_mode = "both"
+        elif decision.allowed and external_decision.external_allowed:
+            delivery_mode = "external"
+        elif decision.allowed and internal_decision.internal_allowed:
+            delivery_mode = "internal"
+        else:
+            delivery_mode = "none"
+
+        self.set_state(
+            f"{self.entity_prefix}_email_guard",
+            state="armed" if decision.allowed and delivery_mode != "none" else "blocked",
+            attributes={
+                "friendly_name": f"{self.display_name} E-Mail-Schutz",
+                "icon": "mdi:email-lock",
+                "policy_code": decision.code,
+                "terminal": decision.terminal,
+                "kill_switch_entity": email_cfg.get("kill_switch_entity"),
+                "email_enabled": email_cfg.get("enabled") is True,
+                "notify_configured": bool(self.email_notify_service),
+                "internal_policy_code": internal_decision.code,
+                "internal_policy_detail": internal_decision.detail,
+                "internal_allowed": internal_decision.internal_allowed,
+                "internal_helper_entity": internal_entity or None,
+                "internal_helper_state": internal_helper_state,
+                "external_policy_code": external_decision.code,
+                "external_policy_detail": external_decision.detail,
+                "external_allowed": external_decision.external_allowed,
+                "external_helper_entity": external_entity or None,
+                "external_helper_state": external_helper_state,
+                "delivery_mode": delivery_mode,
+                # Legacy attribute names for older dashboard cards.
+                "dry_run_helper_entity": internal_entity or None,
+                "dry_run_helper_state": internal_helper_state,
+                "dry_run_effective": internal_decision.internal_allowed,
+                "dry_run_detail": internal_decision.code,
+                "dry_run_config_enabled": False,
+                "checked_at": self.engine.utc_now_iso(),
+            },
+        )
+
+    def _publish_deployed_version(self) -> None:
+        """Publish ``DEPLOYED_VERSION`` (format ``YYMMDD.NN``, e.g. ``260804.01``)."""
+        version_path = None
+        for candidate in (
+            self.install_dir / "DEPLOYED_VERSION",
+            self.project_dir / "DEPLOYED_VERSION",
+        ):
+            if candidate.is_file():
+                version_path = candidate
+                break
+        version = "unknown"
+        if version_path is not None:
+            try:
+                version = version_path.read_text(encoding="utf-8").strip() or "unknown"
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"DEPLOYED_VERSION konnte nicht gelesen werden: {exc}", level="WARNING")
+        self.set_state(
+            f"{self.entity_prefix}_version",
+            state=version,
+            attributes={
+                "friendly_name": f"{self.display_name} Version",
+                "icon": "mdi:tag",
+                "version_source": "DEPLOYED_VERSION",
+                "version_scheme": "YYMMDD.NN",
+                "version_path": str(version_path) if version_path is not None else None,
+                "app_dir": str(self.install_dir),
+                "project_dir": str(self.project_dir),
+                "checked_at": self.engine.utc_now_iso(),
+            },
+        )
+
+    def _overflight_selection_key(self, item: dict[str, Any]) -> tuple[float, float, float]:
+        return self.engine.manual_overflight_selection_key(item)
+
+    def _manual_email_overflight(self) -> dict[str, Any] | None:
+        """Pick a flight for button feedback+mail; only within the 15-minute window.
+
+        Dashboard button is „Letzten Alarm melden“ → prefer that alert when still
+        inside the window. Otherwise prefer rule hits over random nearby traffic.
+        """
+        max_age = float(self.engine.MANUAL_TRIGGER_MAX_AGE_MINUTES)
+        now = self.engine.utc_now()
+
+        last_alert = self._latest_alert_overflight()
+        if last_alert is not None and self.engine.overflight_within_manual_window(
+            last_alert, now=now, max_age_minutes=max_age
+        ):
+            return last_alert
+
+        candidates: list[dict[str, Any]] = []
+        for item in self.runner.active_overflights():
+            if self.engine.overflight_within_manual_window(
+                item, now=now, max_age_minutes=max_age
+            ):
+                candidates.append(item)
+        for item in self.runner.store.get("completed", []):
+            if self.engine.overflight_within_manual_window(
+                item, now=now, max_age_minutes=max_age
+            ):
+                candidates.append(item)
+        return self.engine.pick_manual_feedback_overflight(candidates)
+
+    def _register_email_trigger_listener(self) -> None:
+        trigger_domain = self.email_trigger_entity.split(".", 1)[0]
+        if trigger_domain in {"input_button", "button"}:
+            self.listen_event(self._on_email_trigger_event, "call_service")
+            self.log(f"Mail-Button lauscht auf call_service für {self.email_trigger_entity}")
+            return
+        self.listen_state(self._on_email_trigger_state, self.email_trigger_entity)
+        self.log(f"Mail-Button lauscht auf state changes für {self.email_trigger_entity}")
+
+    def _email_channel_entities(self) -> list[str]:
+        """Master + Intern + Extern helpers that gate outbound auto-mail."""
+        email_cfg = self.runner.config.get("email")
+        if not isinstance(email_cfg, dict):
+            return []
+        entities: list[str] = []
+        for key in (
+            "kill_switch_entity",
+            "internal_communication_entity",
+            "external_communication_entity",
+        ):
+            entity_id = str(email_cfg.get(key) or "").strip()
+            if entity_id and entity_id not in entities:
+                entities.append(entity_id)
+        return entities
+
+    @staticmethod
+    def _entity_is_on(raw: Any) -> bool:
+        return str(raw or "").strip().lower() in {"on", "true", "1"}
+
+    def _register_email_channel_listeners(self) -> None:
+        """On re-enable of a mail gate, drop backlog — do not flood history."""
+        for entity_id in self._email_channel_entities():
+            self.listen_state(self._on_email_channel_state, entity_id)
+            self.log(f"Mail-Kanal lauscht auf Re-Enable für {entity_id}")
+
+    def _suppress_email_backlog(self, *, reason: str, origin: str) -> int:
+        suppressed = self.engine.suppress_pending_emails(
+            self.runner.store,
+            reason=reason,
+        )
+        if suppressed:
+            self._persist_archive()
+            self.log(
+                f"{origin}: {suppressed} offene Auto-Mail(s) verworfen "
+                "(kein Backlog-Nachversand)"
+            )
+        return suppressed
+
+    def _on_email_channel_state(self, entity, attribute, old, new, **kwargs) -> None:
+        # Ignore startup (old is None) — initialize already suppressed history.
+        if old is None or old == new:
+            return
+        if not self._entity_is_on(new) or self._entity_is_on(old):
+            return
+        self._suppress_email_backlog(
+            reason="suppressed_before_channel_on",
+            origin=f"Mail-Kanal {entity} an",
+        )
+
+    def _entity_id_matches_trigger(self, entity_id: Any) -> bool:
+        if isinstance(entity_id, str):
+            return entity_id == self.email_trigger_entity
+        if isinstance(entity_id, list):
+            return self.email_trigger_entity in entity_id
+        return False
+
+    def _attach_slot_email_pick(
+        self,
+        overflight: dict[str, Any],
+        *,
+        enforce_quota: bool,
+        enforce_sampling: bool,
+        force_refresh: bool = False,
+        enforce_disposition: bool | None = None,
+    ) -> str | None:
+        """Select slot text; return block reason or None when send may proceed."""
+        if force_refresh:
+            # Manual tests must never reuse a sticky archive pick from an older
+            # text generation (subject/body templates change over time).
+            overflight.pop("email_pick", None)
+        elif isinstance(overflight.get("email_pick"), dict):
+            return None
+        if not self.engine._email_slots(self.runner.config):
+            return None
+        store = self.runner.store if enforce_quota else {"completed": []}
+        # Temporarily neutralize sampling when not enforced.
+        config = self.runner.config
+        sampling_backup = None
+        if not enforce_sampling:
+            email_cfg = config.setdefault("email", {})
+            sampling_backup = email_cfg.get("sampling")
+            email_cfg["sampling"] = {
+                **(sampling_backup if isinstance(sampling_backup, dict) else {}),
+                "probability": 1.0,
+            }
+        if enforce_disposition is None:
+            enforce_disposition = enforce_quota
+        try:
+            decision = self.engine.prepare_slot_email(
+                config,
+                store,
+                overflight,
+                state_getter=self.get_state,
+                enforce_disposition=enforce_disposition,
+            )
+        finally:
+            if not enforce_sampling:
+                email_cfg = config.setdefault("email", {})
+                if sampling_backup is None:
+                    email_cfg.pop("sampling", None)
+                else:
+                    email_cfg["sampling"] = sampling_backup
+
+        if decision.action == "defer":
+            return decision.reason
+        if decision.action == "skip" and decision.reason != "slots_disabled":
+            return decision.reason
+        if decision.action == "send" and decision.reason in {
+            "selected",
+            "always_low",
+            "always_rule",
+        }:
+            self.engine.apply_email_pick(overflight, decision)
+        elif decision.action == "send":
+            self.engine.apply_email_pick(overflight, decision)
+        return None
+
+    def _consume_email_pick(self, overflight: dict[str, Any]) -> None:
+        """Keep slot metadata, drop sticky subject/body templates before persist."""
+        pick = overflight.pop("email_pick", None)
+        if not isinstance(pick, dict):
+            return
+        if pick.get("slot_id"):
+            overflight["email_slot_id"] = pick["slot_id"]
+        if pick.get("tone"):
+            overflight["email_tone"] = pick["tone"]
+        if pick.get("template_id"):
+            overflight["email_template_id"] = pick["template_id"]
+        if pick.get("altitude_tier"):
+            overflight["email_altitude_tier"] = pick["altitude_tier"]
+        if pick.get("disposition") or pick.get("altitude_tier"):
+            overflight["email_disposition"] = pick.get("disposition") or pick.get(
+                "altitude_tier"
+            )
+
+    def _send_email_for_overflight(self, overflight: dict[str, Any], *, origin: str) -> bool:
+        """Master + independent internal/external channels (0–2 notify calls)."""
+        decision = self.engine.evaluate_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        if not decision.allowed:
+            self.log(
+                f"{origin}: Mailversand blockiert ({decision.code})",
+                level="WARNING",
+            )
+            return False
+
+        pick_block = self._attach_slot_email_pick(
+            overflight,
+            enforce_quota=origin == "Auto-Mail",
+            enforce_sampling=origin == "Auto-Mail",
+            force_refresh=origin == "Mail-Button",
+            # Button must never be blocked by rule never / sample hour quota.
+            enforce_disposition=origin == "Auto-Mail",
+        )
+        if pick_block:
+            self.log(
+                f"{origin}: Mailversand blockiert ({pick_block})",
+                level="WARNING",
+            )
+            overflight.pop("email_pick", None)
+            return False
+
+        # Re-check master immediately before channel evaluation.
+        decision = self.engine.evaluate_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        if not decision.allowed:
+            self.log(
+                f"{origin}: Mailversand vor Serviceaufruf blockiert ({decision.code})",
+                level="WARNING",
+            )
+            return False
+
+        internal_decision = self.engine.evaluate_internal_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        external_decision = self.engine.evaluate_external_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        # Dual-read for external (same race protection as before).
+        if external_decision.external_allowed:
+            second_external = self.engine.evaluate_external_email_policy(
+                self.runner.config,
+                state_getter=self.get_state,
+            )
+            if not second_external.external_allowed:
+                external_decision = second_external
+
+        if not internal_decision.internal_allowed and not external_decision.external_allowed:
+            self.log(
+                f"{origin}: Mailversand blockiert (kein Kanal aktiv: "
+                f"internal={internal_decision.code}, external={external_decision.code})",
+                level="WARNING",
+            )
+            return False
+
+        rules = self.engine.evaluate_rules(self.runner.config, overflight)
+        sent_channels: list[str] = []
+
+        if internal_decision.internal_allowed:
+            ok = self._dispatch_email_channel(
+                overflight,
+                rules=rules,
+                origin=origin,
+                channel="internal",
+            )
+            if ok:
+                sent_channels.append("internal")
+
+        if external_decision.external_allowed:
+            ok = self._dispatch_email_channel(
+                overflight,
+                rules=rules,
+                origin=origin,
+                channel="external",
+            )
+            if ok:
+                sent_channels.append("external")
+
+        if not sent_channels:
+            self.log(
+                f"{origin}: Mailversand fehlgeschlagen (kein Kanal zugestellt)",
+                level="ERROR",
+            )
+            return False
+
+        if origin == "Mail-Button":
+            self._consume_email_pick(overflight)
+            try:
+                self._persist_archive()
+            except Exception as exc:  # noqa: BLE001
+                self.log(
+                    f"{origin}: Archiv nach Mail-Pick-Cleanup nicht geschrieben: {exc}",
+                    level="WARNING",
+                )
+        return True
+
+    def _call_internal_notify(self, *, subject: str, body: str) -> str:
+        """Deliver via the configured internal notify service; return notify path."""
+        notify_ref = self.email_notify_service
+        if not notify_ref:
+            raise RuntimeError("email_notify_service missing")
+        parts = notify_ref.split(".", 1)
+        if len(parts) != 2:
+            raise RuntimeError(f"invalid notify: {notify_ref}")
+        if notify_ref.startswith("notify.") and self.entity_exists(notify_ref):
+            self.call_service(
+                "notify/send_message",
+                entity_id=notify_ref,
+                title=subject,
+                message=body,
+            )
+            return f"notify.send_message:{notify_ref}"
+        self.call_service(
+            f"{parts[0]}/{parts[1]}",
+            title=subject,
+            message=body,
+        )
+        return notify_ref
+
+    def _send_external_protocol_copy(
+        self,
+        *,
+        origin: str,
+        subject: str,
+        body: str,
+        to_addrs: list[str],
+        bcc_addrs: list[str],
+    ) -> str:
+        """HA SMTP has no real BCC — archive external mail via internal notify."""
+        if not bcc_addrs:
+            return ""
+        protocol_subject = f"[Protokoll Extern] {subject}".strip()
+        protocol_body = (
+            "Protokollkopie der externen Beschwerde-Mail\n"
+            f"An: {', '.join(to_addrs)}\n"
+            f"BCC-Ziel (Archiv): {', '.join(bcc_addrs)}\n"
+            "\n"
+            f"{body}"
+        )
+        path = self._call_internal_notify(subject=protocol_subject, body=protocol_body)
+        self.log(
+            f"{origin}: Protokollkopie Extern via {path} → {', '.join(bcc_addrs)}"
+        )
+        return path
+
+    def _dispatch_email_channel(
+        self,
+        overflight: dict[str, Any],
+        *,
+        rules: list[str],
+        origin: str,
+        channel: str,
+    ) -> bool:
+        """Send one channel (internal or external) and always append emails.log."""
+        message = self.engine.build_email_message(
+            self.runner.config,
+            overflight,
+            rules,
+            channel=channel,  # type: ignore[arg-type]
+        )
+        to_addrs = self.engine._normalize_email_addresses(message.get("to"))
+        bcc_addrs = self.engine._normalize_email_addresses(message.get("bcc"))
+        subject = str(message.get("subject") or "").strip()
+        body = str(message.get("body") or "").strip()
+        notify_path = ""
+        status = "error"
+        detail = ""
+
+        try:
+            if not to_addrs:
+                status = "recipient_missing"
+                detail = f"{channel}_recipient_missing"
+                self.log(f"{origin}: {channel} blockiert ({detail})", level="ERROR")
+                return False
+
+            if channel == "external":
+                ext_ref = self.email_external_notify_service or "notify.overflight_monitor_external"
+                ext_parts = ext_ref.split(".", 1)
+                if len(ext_parts) != 2:
+                    status = "misconfigured"
+                    detail = f"invalid external notify: {ext_ref}"
+                    self.log(f"{origin}: {detail}", level="ERROR")
+                    return False
+                self.call_service(
+                    f"{ext_parts[0]}/{ext_parts[1]}",
+                    title=subject,
+                    message=body,
+                    target=to_addrs,
+                )
+                notify_path = f"{ext_ref}:target={len(to_addrs)}"
+                # Real SMTP BCC is not available on HA notify — send archive copy.
+                if bcc_addrs:
+                    try:
+                        protocol_path = self._send_external_protocol_copy(
+                            origin=origin,
+                            subject=subject,
+                            body=body,
+                            to_addrs=to_addrs,
+                            bcc_addrs=bcc_addrs,
+                        )
+                        if protocol_path:
+                            notify_path = f"{notify_path}+protocol:{protocol_path}"
+                            detail = "protocol_copy=ok"
+                    except Exception as proto_exc:  # noqa: BLE001
+                        detail = f"protocol_copy_failed:{type(proto_exc).__name__}:{proto_exc}"
+                        self.log(
+                            f"{origin}: Protokollkopie Extern fehlgeschlagen: {proto_exc}",
+                            level="ERROR",
+                        )
+            else:
+                notify_path = self._call_internal_notify(subject=subject, body=body)
+            status = "ok"
+        except Exception as exc:  # noqa: BLE001
+            status = "notify_failed"
+            detail = f"{type(exc).__name__}:{exc}"
+            self.log(
+                f"{origin}: {channel} Notify fehlgeschlagen: {exc}",
+                level="ERROR",
+            )
+        finally:
+            try:
+                self.engine.append_email_log(
+                    self.runner.email_log,
+                    origin=origin,
+                    channel=channel,
+                    status=status,
+                    overflight=overflight,
+                    message=message,
+                    notify_path=notify_path,
+                    detail=detail,
+                )
+                self._publish_email_log()
+            except Exception as log_exc:  # noqa: BLE001
+                self.log(
+                    f"{origin}: emails.log Schreibfehler: {log_exc}",
+                    level="WARNING",
+                )
+
+        if status != "ok":
+            return False
+
+        slot_meta = (
+            f"slot={message.get('slot_id') or '-'} "
+            f"tone={message.get('tone') or '-'} "
+            f"template={message.get('template_id') or '-'}"
+        )
+        self.log(
+            f"{origin}: E-Mail ({channel}) für "
+            f"{overflight.get('callsign') or overflight.get('icao24') or 'unbekannt'} "
+            f"({', '.join(rules) if rules else 'ohne Regel'}, "
+            f"{slot_meta}, subject={subject!r}, notify={notify_path}, "
+            f"to={', '.join(to_addrs)})"
+        )
+        return True
+
+    def _deliver_auto_email(self, overflight: dict[str, Any], rules: list[str]) -> bool:
+        """HA notify delivery for the delayed auto-mail path.
+
+        When Master or both channels are intentionally off, consume the debt
+        immediately (no retry backlog). Transient notify failures still retry.
+        """
+        master = self.engine.evaluate_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        if not master.allowed:
+            if master.code == "switch_off":
+                self.engine.mark_email_processed(
+                    overflight,
+                    status="suppressed_mail_off",
+                    sent=True,
+                )
+                return True
+            return False
+
+        internal = self.engine.evaluate_internal_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        external = self.engine.evaluate_external_email_policy(
+            self.runner.config,
+            state_getter=self.get_state,
+        )
+        if not internal.internal_allowed and not external.external_allowed:
+            self.engine.mark_email_processed(
+                overflight,
+                status="suppressed_channel_off",
+                sent=True,
+            )
+            return True
+
+        ok = self._send_email_for_overflight(overflight, origin="Auto-Mail")
+        if not ok:
+            return False
+        if internal.internal_allowed and external.external_allowed:
+            delivery = "submitted_both"
+        elif external.external_allowed:
+            delivery = "submitted"
+        else:
+            delivery = "internal"
+        self.engine.mark_email_processed(overflight, status=delivery, sent=True)
+        return True
+
+    def _process_due_emails(self) -> None:
+        """Send delayed complaint mails via HA notify (per-channel switches)."""
+        processed = self.engine.process_emails(
+            self.runner.config,
+            self.runner.store,
+            self.runner.email_log,
+            deliver=self._deliver_auto_email,
+        )
+        if processed:
+            self._persist_archive()
+            self.log(f"Auto-Mail: {processed} Überflug/Überflüge verarbeitet")
+
+    def _on_email_trigger_state(self, entity, attribute, old, new, **kwargs) -> None:
+        if old == new:
+            return
+        self._handle_manual_feedback_press(source=str(entity or self.email_trigger_entity))
+
+    def _on_email_trigger_event(self, event_name, data, kwargs) -> None:
+        if not isinstance(data, dict):
+            return
+        if data.get("domain") not in {"input_button", "button"}:
+            return
+        if data.get("service") != "press":
+            return
+        service_data = data.get("service_data") or {}
+        if not self._entity_id_matches_trigger(service_data.get("entity_id")):
+            return
+        self._handle_manual_feedback_press(source=self.email_trigger_entity)
+
+    def _manual_trigger_flight_key(self, overflight: dict[str, Any]) -> str:
+        return str(overflight.get("id") or overflight.get("icao24") or "unknown")
+
+    def _manual_trigger_memory_locked(self, flight_key: str, *, now: Any) -> bool:
+        until_ts = self._manual_trigger_lock_until
+        locked_id = self._manual_trigger_lock_flight_id
+        if until_ts is None or locked_id is None:
+            return False
+        if now.timestamp() >= float(until_ts):
+            self._manual_trigger_lock_flight_id = None
+            self._manual_trigger_lock_until = None
+            return False
+        return locked_id == flight_key
+
+    def _reserve_manual_trigger(self, flight_key: str, *, now: Any) -> None:
+        cooldown = float(self.engine.MANUAL_TRIGGER_COOLDOWN_SECONDS)
+        self._manual_trigger_lock_flight_id = flight_key
+        self._manual_trigger_lock_until = now.timestamp() + cooldown
+
+    def _handle_manual_feedback_press(self, *, source: str) -> None:
+        """Record subjective feedback first; mail is optional and independent."""
+        overflight = self._manual_email_overflight()
+        if overflight is None:
+            self.log(
+                "Feedback-Button gedrückt, aber kein Flug innerhalb der letzten "
+                f"{int(self.engine.MANUAL_TRIGGER_MAX_AGE_MINUTES)} Minuten gefunden "
+                "(kein Feedback, keine Mail)"
+            )
+            return
+
+        now = self.engine.utc_now()
+        flight_key = self._manual_trigger_flight_key(overflight)
+        cooldown = int(self.engine.MANUAL_TRIGGER_COOLDOWN_SECONDS)
+        if self._manual_trigger_memory_locked(flight_key, now=now):
+            self.log(
+                f"Feedback-Button ignoriert (Doppelklick/Cooldown {cooldown}s, "
+                f"Flug {flight_key}, in-memory)"
+            )
+            return
+        if self.engine.manual_trigger_in_cooldown(overflight, now=now):
+            self.log(
+                f"Feedback-Button ignoriert (Doppelklick/Cooldown {cooldown}s, "
+                f"Flug {flight_key}, bereits Feedback)"
+            )
+            return
+        # Reserve before side effects so a second event in the same tick is dropped.
+        self._reserve_manual_trigger(flight_key, now=now)
+
+        rules = self.engine.evaluate_rules(self.runner.config, overflight)
+        self._publish_alert_from_overflight(overflight, rules=rules)
+        feedback = self.engine.record_manual_feedback(
+            overflight,
+            feedback_type="disturbed",
+            source=source,
+        )
+        try:
+            self._persist_archive()
+        except Exception as exc:  # noqa: BLE001
+            self.log(
+                f"Feedback gespeichert im Speicher, Archivwrite fehlgeschlagen: {exc}",
+                level="ERROR",
+            )
+        self._publish_last_feedback(overflight, feedback)
+        self.log(
+            f"Feedback recorded for "
+            f"{feedback.get('callsign') or feedback.get('flight_id') or 'unbekannt'} "
+            f"(type={feedback.get('type')}, count={feedback.get('count')}, "
+            f"source={feedback.get('source')})"
+        )
+
+        # Mail may fail or be blocked; feedback must remain.
+        self._send_email_for_overflight(overflight, origin="Mail-Button")
+
+    def _publish_last_feedback(
+        self,
+        overflight: dict[str, Any],
+        feedback: dict[str, Any],
+    ) -> None:
+        self.set_state(
+            f"{self.entity_prefix}_last_feedback",
+            state=str(feedback.get("type") or "recorded"),
+            attributes={
+                "friendly_name": f"{self.display_name} Letztes Feedback",
+                "icon": "mdi:account-voice",
+                "status": feedback.get("status"),
+                "type": feedback.get("type"),
+                "at": feedback.get("at"),
+                "source": feedback.get("source"),
+                "count": feedback.get("count"),
+                "flight_id": feedback.get("flight_id") or overflight.get("id"),
+                "callsign": feedback.get("callsign")
+                or overflight.get("callsign")
+                or overflight.get("icao24"),
+                "closest_at": overflight.get("closest_at"),
+                "closest_distance_km": overflight.get("closest_distance_km"),
+                "closest_altitude_ft": overflight.get("closest_altitude_ft"),
+            },
+        )
+
+    def _latest_feedback_overflight(self) -> dict[str, Any] | None:
+        latest: dict[str, Any] | None = None
+        latest_at = ""
+        for item in self.runner.store.get("completed", []):
+            if item.get("manual_feedback_status") != "recorded":
+                continue
+            at = str(item.get("manual_feedback_at") or item.get("updated_at") or "")
+            if at >= latest_at:
+                latest_at = at
+                latest = item
+        return latest
+
+    def _ensure_last_feedback(self) -> None:
+        """Recreate feedback sensor after AppDaemon restarts."""
+        entity_id = f"{self.entity_prefix}_last_feedback"
+        item = self._latest_feedback_overflight()
+        if item is None:
+            if not self.entity_exists(entity_id):
+                self.set_state(
+                    entity_id,
+                    state="none",
+                    attributes={
+                        "friendly_name": f"{self.display_name} Letztes Feedback",
+                        "icon": "mdi:account-voice",
+                        "status": "none",
+                    },
+                )
+            return
+        self._publish_last_feedback(
+            item,
+            {
+                "status": item.get("manual_feedback_status") or "recorded",
+                "type": item.get("manual_feedback_type") or "disturbed",
+                "at": item.get("manual_feedback_at"),
+                "source": item.get("manual_feedback_source"),
+                "count": item.get("manual_feedback_count") or 1,
+                "flight_id": item.get("id"),
+                "callsign": item.get("callsign") or item.get("icao24"),
+            },
+        )
+
+    def _ensure_map_slots(self) -> None:
+        """Register device_tracker slots so the map card always has entities."""
+        loc = self.runner.config.get("location", {})
+        lat = loc.get("latitude")
+        lon = loc.get("longitude")
+        for slot in range(1, self.map_slots + 1):
+            dev_id = self._tracker_dev_id(slot)
+            entity_id = f"device_tracker.{dev_id}"
+            if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+                try:
+                    # device_tracker.see creates/registers the entity in HA.
+                    self.call_service(
+                        "device_tracker/see",
+                        dev_id=dev_id,
+                        gps=[float(lat), float(lon)],
+                        gps_accuracy=1,
+                        location_name="home",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.log(f"Map-Slot anlegen fehlgeschlagen ({dev_id}): {exc}")
+            self._clear_map_slot(slot)
+            if not self.entity_exists(entity_id):
+                self.log(f"Warnung: {entity_id} nach Anlegen nicht vorhanden")
+
+    def _resolve_archive_path(self) -> Path:
+        configured = (self.args.get("ha_storage_path") or "").strip()
+        if configured:
+            return Path(configured)
+        basename = self.storage_basename
+        candidates = [
+            Path(f"/homeassistant/.storage/{basename}"),
+            Path(f"/config/.storage/{basename}"),
+            self.install_dir / "data" / f"{basename}.storage",
+        ]
+        for path in candidates[:-1]:
+            if path.parent.is_dir():
+                return path
+        return candidates[-1]
+
+    def _legacy_txt_path(self) -> Path:
+        return Path(self.runner.db_path)
+
+    def _long_term_path(self, raw_path: str) -> Path:
+        path = Path(raw_path)
+        if not path.is_absolute():
+            path = self.project_dir / path
+        return path
+
+    def _initialize_long_term_archive(
+        self,
+        engine_dir: Path,
+        completed: list[dict[str, Any]],
+    ) -> None:
+        config = self.runner.config.get("long_term_storage", {})
+        if not isinstance(config, dict) or config.get("enabled") is not True:
+            self.log("SQLite-Langzeitarchiv: deaktiviert")
+            return
+        database_path = self._long_term_path(
+            str(config.get("database_path") or "data/overflights.sqlite")
+        )
+        snapshot_path = self._long_term_path(
+            str(
+                config.get("snapshot_path")
+                or "data/backup/overflights-snapshot.sqlite"
+            )
+        )
+        if database_path.resolve() == snapshot_path.resolve():
+            raise ValueError(
+                "SQLite-Datenbank und Snapshot müssen unterschiedliche Pfade haben"
+            )
+        interval_hours = float(config.get("snapshot_interval_hours", 24))
+        if interval_hours <= 0:
+            raise ValueError("snapshot_interval_hours muss größer als 0 sein")
+        storage_module = _load_long_term_storage_module(engine_dir)
+        archive = storage_module.LongTermArchive(database_path, snapshot_path)
+        report = archive.initialize_from_records(completed)
+        archive.create_snapshot()
+        self.long_term_archive = archive
+        self._long_term_snapshot_interval_seconds = interval_hours * 60 * 60
+        self._last_long_term_snapshot_monotonic = time.monotonic()
+        self.log(
+            "SQLite-Langzeitarchiv bereit: "
+            f"{report.database_count} Datensätze, "
+            f"{report.inserted_count} neu, Snapshot={snapshot_path}"
+        )
+
+    def _sync_long_term_archive(self, completed: list[dict[str, Any]]) -> bool:
+        if getattr(self, "long_term_archive", None) is None:
+            return True
+        try:
+            report = self.long_term_archive.import_records(completed)
+            now = time.monotonic()
+            if (
+                now - self._last_long_term_snapshot_monotonic
+                >= self._long_term_snapshot_interval_seconds
+            ):
+                self.long_term_archive.create_snapshot()
+                self._last_long_term_snapshot_monotonic = now
+            if report.inserted_count:
+                self.log(
+                    "SQLite-Langzeitarchiv synchronisiert: "
+                    f"{report.inserted_count} neu, "
+                    f"{report.database_count} gesamt"
+                )
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.log(
+                f"SQLite-Langzeitarchiv synchronisieren fehlgeschlagen: {exc}",
+                level="ERROR",
+            )
+            return False
+
+    def _bootstrap_archive(self) -> list[dict[str, Any]]:
+        archive_exists = self.archive_path.exists()
+        completed = self.engine.load_ha_storage(self.archive_path)
+        if archive_exists:
+            self.log(f"HA-Archiv geladen: {len(completed)} Überflüge aus {self.archive_path}")
+            return completed
+
+        legacy = self._legacy_txt_path()
+        if legacy.is_file():
+            store = self.engine.load_store(legacy)
+            completed = list(store.get("completed", []))
+            if completed:
+                self.engine.save_ha_storage(self.archive_path, completed)
+                # Avoid flooding the recorder with hundreds of historical state writes.
+                # New completions are written to the recorder going forward.
+                self.log(
+                    f"Migration: {len(completed)} Überflüge aus {legacy.name} "
+                    "nach HA-Storage kopiert; Quelldatei unverändert erhalten"
+                )
+                return completed
+
+        self.engine.save_ha_storage(self.archive_path, [])
+        self.log(f"Neues HA-Archiv angelegt: {self.archive_path}")
+        return []
+
+    def _persist_archive(self) -> bool:
+        completed = list(self.runner.store.get("completed", []))
+        fingerprint = self.engine.archive_fingerprint(completed)
+        if fingerprint == self._archive_fingerprint:
+            return False
+        try:
+            self.engine.save_ha_storage(self.archive_path, completed)
+        except Exception as exc:  # noqa: BLE001
+            # Keep the old fingerprint so the next poll retries the dirty state.
+            self.log(f"Archiv speichern fehlgeschlagen: {exc}", level="ERROR")
+            return False
+        self._archive_fingerprint = fingerprint
+        self._sync_long_term_archive(completed)
+        return True
+
+    def _flight_attributes(self, overflight: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "friendly_name": f"{self.display_name} Flug-Archiv",
+            "icon": "mdi:airplane-check",
+            "source": self.app_slug,
+            "flight_id": overflight.get("id"),
+            "icao24": overflight.get("icao24"),
+            "callsign": overflight.get("callsign"),
+            "aircraft_type": overflight.get("aircraft_type"),
+            "registration": overflight.get("registration"),
+            "overflight_start": overflight.get("overflight_start"),
+            "overflight_end": overflight.get("overflight_end"),
+            "closest_distance_km": overflight.get("closest_distance_km"),
+            "closest_altitude_ft": overflight.get("closest_altitude_ft"),
+            "closest_speed_kts": overflight.get("closest_speed_kts"),
+            "closest_latitude": overflight.get("closest_latitude"),
+            "closest_longitude": overflight.get("closest_longitude"),
+            "closest_at": overflight.get("closest_at"),
+            "departure_icao": overflight.get("departure_icao"),
+            "arrival_icao": overflight.get("arrival_icao"),
+            "muc_related": overflight.get("muc_related"),
+            "triggered_rules": overflight.get("triggered_rules", []),
+            "trace": self.engine.format_trace(overflight),
+            "route": self.engine.format_route(overflight),
+            "local_day": (
+                self.engine.overflight_local_date(overflight).isoformat()
+                if self.engine.overflight_local_date(overflight)
+                else None
+            ),
+        }
+
+    def _publish_flight_to_recorder(
+        self, overflight: dict[str, Any], *, migrating: bool = False
+    ) -> None:
+        flight_id = str(overflight.get("id") or "")
+        if not flight_id:
+            return
+        attrs = self._flight_attributes(overflight)
+        self.set_state(
+            f"{self.entity_prefix}_flight",
+            state=flight_id,
+            attributes=attrs,
+        )
+        event_payload = {
+            "flight_id": flight_id,
+            "callsign": overflight.get("callsign"),
+            "icao24": overflight.get("icao24"),
+            "closest_distance_km": overflight.get("closest_distance_km"),
+            "closest_altitude_ft": overflight.get("closest_altitude_ft"),
+            "aircraft_type": overflight.get("aircraft_type"),
+            "departure_icao": overflight.get("departure_icao"),
+            "arrival_icao": overflight.get("arrival_icao"),
+            "overflight_end": overflight.get("overflight_end"),
+            "local_day": attrs.get("local_day"),
+            "migrating": migrating,
+        }
+        self.fire_event(self._event_name("overflight"), **event_payload)
+
+    def _archive_new_completed(self, items: list[dict[str, Any]]) -> None:
+        if not items:
+            return
+        for item in items:
+            flight_id = str(item.get("id") or "")
+            if not flight_id or flight_id in self._archived_ids:
+                continue
+            self._publish_flight_to_recorder(item)
+            self._archived_ids.add(flight_id)
+        self._persist_archive()
+
+    def _log_engine(self, msg: str) -> None:
+        self.log(msg)
+
+    @staticmethod
+    def _altitude_color(altitude_ft: int | float | None) -> str:
+        """Map altitude bands to marker colors (low=warm, high=cool)."""
+        if not isinstance(altitude_ft, (int, float)):
+            return "#78909c"
+        if altitude_ft < 5000:
+            return "#e53935"  # low / approach
+        if altitude_ft < 12000:
+            return "#fb8c00"  # mid-low
+        if altitude_ft < 25000:
+            return "#1e88e5"  # mid-high
+        return "#8e24aa"  # cruise / high
+
+    @staticmethod
+    def _plane_marker_picture(color: str) -> str:
+        """Colored SVG plane badge for map markers (entity_picture)."""
+        from urllib.parse import quote
+
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
+            f'<circle cx="24" cy="24" r="22" fill="{color}"/>'
+            '<path fill="#ffffff" d="M24 8c1.2 0 2 0.8 2 2v8.2l12 5.2c0.7 0.3 '
+            "1 0.9 1 1.6 0 0.8-0.6 1.4-1.4 1.4h-11.6v5.8l4.8 3.2c0.5 0.3 0.8 "
+            "0.8 0.8 1.4 0 0.9-0.7 1.6-1.6 1.6h-10.2c-0.9 0-1.6-0.7-1.6-1.6 "
+            "0-0.6 0.3-1.1 0.8-1.4l4.8-3.2v-5.8H8.4C7.6 26.4 7 25.8 7 25 "
+            "c0-0.7 0.3-1.3 1-1.6l12-5.2V10c0-1.2 0.8-2 2-2z\"/>"
+            "</svg>"
+        )
+        return "data:image/svg+xml," + quote(svg)
+
+    def _map_max_altitude_ft(self) -> int:
+        override = self.args.get("map_max_altitude_ft")
+        if override is not None:
+            return int(override)
+        # Show more than the low corridor so the map is not empty most of the time.
+        return int(
+            self.engine.calibration_settings(self.runner.config)["audible_altitude_ft_lt"]
+        )
+
+    def _map_positions(self, active_sorted: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        max_alt = self._map_max_altitude_ft()
+        positions: list[dict[str, Any]] = []
+        for item in active_sorted:
+            lat = item.get("last_latitude", item.get("closest_latitude"))
+            lon = item.get("last_longitude", item.get("closest_longitude"))
+            if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+                continue
+            altitude_ft = item.get("last_altitude_ft", item.get("closest_altitude_ft"))
+            if not isinstance(altitude_ft, (int, float)) or altitude_ft >= max_alt:
+                continue
+            positions.append(
+                {
+                    "icao24": item.get("icao24") or "unknown",
+                    "callsign": (item.get("callsign") or "").strip() or None,
+                    "aircraft_type": item.get("aircraft_type"),
+                    "latitude": float(lat),
+                    "longitude": float(lon),
+                    "altitude_ft": altitude_ft,
+                    "distance_km": item.get("last_distance_km", item.get("closest_distance_km")),
+                    "speed_kts": item.get("last_speed_kts", item.get("closest_speed_kts")),
+                    "route": self.engine.format_route(item),
+                    "departure_icao": item.get("departure_icao"),
+                    "arrival_icao": item.get("arrival_icao"),
+                }
+            )
+        return positions
+
+    def _clear_map_slot(self, slot: int) -> None:
+        """Hide an unused slot from the map (no coordinates, not unavailable)."""
+        dev_id = self._tracker_dev_id(slot)
+        entity_id = f"device_tracker.{dev_id}"
+        self.set_state(
+            entity_id,
+            state="home",
+            attributes={
+                "friendly_name": f"{self.display_name} {slot:02d}",
+                "icon": "mdi:airplane-off",
+                "source": self.app_slug,
+                "source_type": "gps",
+                "entity_picture": None,
+                "latitude": None,
+                "longitude": None,
+                "gps_accuracy": None,
+                "icao24": None,
+                "callsign": None,
+                "aircraft_type": None,
+                "altitude_ft": None,
+                "distance_km": None,
+                "speed_kts": None,
+                "route": None,
+                "departure_icao": None,
+                "arrival_icao": None,
+                self._tracker_active_attr(): False,
+            },
+        )
+
+    def _update_map_slot(self, slot: int, ac: dict[str, Any]) -> None:
+        dev_id = self._tracker_dev_id(slot)
+        entity_id = f"device_tracker.{dev_id}"
+        label = ac["callsign"] or ac["icao24"].upper()
+        color = self._altitude_color(ac.get("altitude_ft"))
+        picture = self._plane_marker_picture(color)
+        try:
+            self.call_service(
+                "device_tracker/see",
+                dev_id=dev_id,
+                gps=[ac["latitude"], ac["longitude"]],
+                gps_accuracy=75,
+                location_name="not_home",
+            )
+        except Exception as exc:  # noqa: BLE001 — keep poll loop alive
+            self.log(f"device_tracker.see fehlgeschlagen ({dev_id}): {exc}")
+        self.set_state(
+            entity_id,
+            state="not_home",
+            attributes={
+                "friendly_name": label,
+                "icon": "mdi:airplane",
+                "entity_picture": picture,
+                "latitude": ac["latitude"],
+                "longitude": ac["longitude"],
+                "gps_accuracy": 75,
+                "source": self.app_slug,
+                "source_type": "gps",
+                "icao24": ac["icao24"],
+                "callsign": ac["callsign"],
+                "aircraft_type": ac.get("aircraft_type"),
+                "altitude_ft": ac.get("altitude_ft"),
+                "altitude_color": color,
+                "distance_km": ac.get("distance_km"),
+                "speed_kts": ac.get("speed_kts"),
+                "route": ac.get("route"),
+                "departure_icao": ac.get("departure_icao"),
+                "arrival_icao": ac.get("arrival_icao"),
+                self._tracker_active_attr(): True,
+            },
+        )
+
+    def _sync_map_trackers(self, positions: list[dict[str, Any]]) -> None:
+        """Publish only currently active aircraft to device_tracker.<slug>_01..N."""
+        current_icaos = {ac["icao24"] for ac in positions}
+
+        for icao in list(self._map_slot_for_icao):
+            if icao not in current_icaos:
+                slot = self._map_slot_for_icao.pop(icao)
+                self._icao_for_slot.pop(slot, None)
+                self._clear_map_slot(slot)
+
+        for ac in positions:
+            icao = ac["icao24"]
+            if icao not in self._map_slot_for_icao:
+                free_slot = next(
+                    (slot for slot in range(1, self.map_slots + 1) if slot not in self._icao_for_slot),
+                    None,
+                )
+                if free_slot is None:
+                    continue
+                self._map_slot_for_icao[icao] = free_slot
+                self._icao_for_slot[free_slot] = icao
+            self._update_map_slot(self._map_slot_for_icao[icao], ac)
+
+        for slot in range(1, self.map_slots + 1):
+            if slot not in self._icao_for_slot:
+                self._clear_map_slot(slot)
+
+    def poll(self, kwargs: dict[str, Any]) -> None:
+        self._publish_site_status()
+        self._publish_email_guard()
+        self._publish_email_log()
+        stats = self.runner.poll()
+        new_completed = self.runner.consume_new_completed()
+        self._archive_new_completed(new_completed)
+        self._process_due_emails()
+
+        store = self.runner.store
+        active = self.runner.active_overflights()
+        for item in active:
+            self.engine.ensure_muc_classification(item, self.runner.config)
+        for item in store.get("completed", []):
+            self.engine.ensure_muc_classification(item, self.runner.config)
+        active_sorted = sorted(
+            active,
+            key=lambda item: self.engine.altitude_sort_key(
+                item.get("last_altitude_ft", item.get("closest_altitude_ft"))
+            ),
+        )
+        active_traces = [self.engine.format_trace(item) for item in active_sorted]
+        candidate_traces = [
+            self.engine.format_trace(item) for item in store.get("candidates", {}).values()
+        ]
+        pending_traces = [
+            self.engine.format_trace(item) for item in store.get("pending_verification", [])
+        ]
+        today = self.engine.local_today()
+        completed_today = [
+            item
+            for item in store.get("completed", [])
+            if self.engine.overflight_local_date(item) == today
+        ]
+        recent = list(completed_today[-5:])
+        recent.reverse()
+        recent_traces = [self.engine.format_recent_trace(item) for item in recent]
+        last = self.runner.last_completed()
+        period = stats.get("period") or self.engine.period_label_today()
+        status_line = (
+            f"aktiv={stats['active']}, prüfung={stats['candidates']}, "
+            f"geloggt_heute={stats['completed_today']}, wartend={stats['pending']}"
+        )
+
+        map_positions = self._map_positions(active_sorted)
+        self._sync_map_trackers(map_positions)
+        last_run_at = self.engine.local_now()
+        last_run_text = last_run_at.strftime("%Y-%m-%d %H:%M:%S")
+
+        attrs: dict[str, Any] = {
+            "friendly_name": f"{self.display_name} Aktive Überflüge",
+            "unit_of_measurement": "Flugzeuge",
+            "state_class": "measurement",
+            "icon": "mdi:airplane",
+            "candidates": int(stats["candidates"]),
+            "completed": int(stats["completed"]),
+            "completed_today": int(stats["completed_today"]),
+            "pending": int(stats["pending"]),
+            "active_traces": active_traces,
+            "candidate_traces": candidate_traces,
+            "pending_traces": pending_traces,
+            "recent_traces": recent_traces,
+            "status_line": status_line,
+            "period": period,
+            "day": stats.get("day"),
+            "last_run": last_run_text,
+            "map_markers": len(map_positions),
+            "location": self.runner.config["location"]["name"],
+            "radius_km": self.runner.config["detection"]["radius_km"],
+            "archive_path": str(self.archive_path),
+            "archive_count": len(store.get("completed", [])),
+        }
+        self.set_state(
+            f"{self.entity_prefix}_active",
+            state=str(stats["active"]),
+            attributes=attrs,
+        )
+
+        self.set_state(
+            self._last_run_entity(),
+            state=last_run_at.isoformat(timespec="seconds"),
+            attributes={
+                "friendly_name": f"{self.display_name} Letzter Poll",
+                "icon": "mdi:clock-outline",
+                "device_class": "timestamp",
+                "state_class": "measurement",
+                "poll_interval_seconds": int(self.runner.config["detection"]["poll_interval_seconds"]),
+                "status_line": status_line,
+                "active_overflights": int(stats["active"]),
+                "candidates": int(stats["candidates"]),
+                "pending": int(stats["pending"]),
+                "completed_today": int(stats["completed_today"]),
+                "last_run": last_run_text,
+                "adsb_status": (
+                    None
+                    if getattr(self.runner, "last_adsb_fetch", None) is None
+                    else self.runner.last_adsb_fetch.status
+                ),
+                "adsb_error_code": (
+                    None
+                    if getattr(self.runner, "last_adsb_fetch", None) is None
+                    else self.runner.last_adsb_fetch.error_code
+                ),
+                "adsb_aircraft_count": (
+                    None
+                    if getattr(self.runner, "last_adsb_fetch", None) is None
+                    else len(self.runner.last_adsb_fetch.aircraft)
+                ),
+                "adsb_checked_at": getattr(self.runner, "last_adsb_fetch_at", None),
+                "archive_path": str(self.archive_path),
+                "archive_count": len(store.get("completed", [])),
+                "long_term_storage_enabled": bool(
+                    (self.runner.config.get("long_term_storage") or {}).get("enabled")
+                ),
+                "long_term_storage_active": self.long_term_archive is not None,
+            },
+        )
+
+        self.set_state(
+            f"{self.entity_prefix}_completed",
+            state=str(stats["completed_today"]),
+            attributes={
+                "friendly_name": f"{self.display_name} Geloggt heute",
+                "icon": "mdi:clipboard-text-clock",
+                "unit_of_measurement": "Flugzeuge",
+                "state_class": "measurement",
+                "recent_traces": recent_traces,
+                "pending": int(stats["pending"]),
+                "candidates": int(stats["candidates"]),
+                "completed_total": int(stats["completed"]),
+                "period": period,
+                "day": stats.get("day"),
+            },
+        )
+
+        if last:
+            self.set_state(
+                f"{self.entity_prefix}_last_overflight",
+                state=self.engine.format_callsign_with_time(last),
+                attributes={
+                    "friendly_name": f"{self.display_name} Letzter Überflug",
+                    "icon": "mdi:airplane-landing",
+                    "time": self.engine.format_local_hhmm(last),
+                    "callsign": last.get("callsign") or last.get("icao24"),
+                    "trace": self.engine.format_recent_trace(last),
+                    "route": self.engine.format_route(last),
+                    "closest_distance_km": last.get("closest_distance_km"),
+                    "closest_altitude_ft": last.get("closest_altitude_ft"),
+                    "aircraft_type": last.get("aircraft_type"),
+                    "overflight_end": last.get("overflight_end"),
+                    "triggered_rules": last.get("triggered_rules", []),
+                },
+            )
+
+        self._ensure_last_alert()
+        # Refresh last_alert time/trace each poll when we know the latest alert overflight.
+        self._refresh_last_alert_from_archive()
+
+        corridor = self.runner.corridor_statistics(day="today")
+        thresholds = corridor["thresholds"]
+        ref_icao = self.engine.muc_icao(self.runner.config)
+        self.set_state(
+            f"{self.entity_prefix}_corridor",
+            state=str(corridor["corridor_total"]),
+            attributes={
+                "friendly_name": f"{self.display_name} Korridor heute",
+                "icon": "mdi:airplane-marker",
+                "unit_of_measurement": "Flugzeuge",
+                "state_class": "measurement",
+                "period": corridor["period"],
+                "day": corridor["day"],
+                "thresholds_line": (
+                    f"Korridor ≤{thresholds['corridor_distance_km_lt']} km / "
+                    f"<{self.engine.format_altitude_ft_label(thresholds['corridor_altitude_ft_lt'])} ft · "
+                    f"Laut ≤{thresholds['loud_distance_km_lt']} km / "
+                    f"<{self.engine.format_altitude_ft_label(thresholds['loud_altitude_ft_lt'])} ft"
+                ),
+                "stats_line": (
+                    f"gesamt={corridor['airborne_total']}, "
+                    f"korridor={corridor['corridor_total']}, "
+                    f"{ref_icao.lower()}={corridor['corridor_muc']}, "
+                    f"laut={corridor['loud_total']}, "
+                    f"hoerbar={corridor['audible_total']}"
+                ),
+                "airborne_total": int(corridor["airborne_total"]),
+                "corridor_total": int(corridor["corridor_total"]),
+                # Keep as string so HA/AppDaemon does not drop the attribute when 0.
+                "reference_airport_icao": ref_icao,
+                "muc_total": str(int(corridor["corridor_muc"])),
+                "loud_total": int(corridor["loud_total"]),
+                "audible_total": int(corridor["audible_total"]),
+                "audible_altitude_ft_lt": int(thresholds["audible_altitude_ft_lt"]),
+                "corridor_alt_min_ft": corridor["corridor_alt_min_ft"],
+                "corridor_alt_median_ft": corridor["corridor_alt_median_ft"],
+                "corridor_alt_max_ft": corridor["corridor_alt_max_ft"],
+                "corridor_dist_min_km": corridor["corridor_dist_min_km"],
+                "corridor_dist_median_km": corridor["corridor_dist_median_km"],
+                "corridor_dist_max_km": corridor["corridor_dist_max_km"],
+                "altitude_bands": [
+                    f"{b['label']}: {b['count']}" for b in corridor["altitude_bands"]
+                ],
+                "sectors": [f"{s['label']}: {s['count']}" for s in corridor["sectors"]],
+                "alert_rules": [
+                    f"{r['name']}: {r['hits']}" for r in corridor["alert_rules"]
+                ],
+                "low_corridor_rows": corridor["low_corridor_rows"],
+                "low_corridor_traces": corridor["low_corridor_traces"],
+                "low_corridor_more": int(corridor["low_corridor_more"]),
+            },
+        )
+
+        trend = self.runner.daily_trend(days=30)
+        self.set_state(
+            f"{self.entity_prefix}_trend",
+            state=str(trend["sum_7"]["corridor"]),
+            attributes={
+                "friendly_name": f"{self.display_name} Trend",
+                "icon": "mdi:chart-timeline-variant",
+                "unit_of_measurement": "Korridor/7d",
+                "state_class": "measurement",
+                "sum_7_completed": trend["sum_7"]["completed"],
+                "sum_7_corridor": trend["sum_7"]["corridor"],
+                "sum_7_loud": trend["sum_7"]["loud"],
+                "sum_7_audible": trend["sum_7"]["audible"],
+                "sum_30_completed": trend["sum_30"]["completed"],
+                "sum_30_corridor": trend["sum_30"]["corridor"],
+                "sum_30_loud": trend["sum_30"]["loud"],
+                "sum_30_audible": trend["sum_30"]["audible"],
+                "lines_7": trend["lines_7"],
+                "lines_30": trend["lines_30"],
+                "period": "letzte 7 / 30 Kalendertage (Europe/Berlin)",
+            },
+        )
+        # Persist heuristic MUC tags applied during this poll.
+        self._persist_archive()
+
+    def _publish_last_alert(
+        self,
+        *,
+        state: str,
+        trace: str | None = None,
+        rules: list[str] | None = None,
+        overflight_end: str | None = None,
+        time: str | None = None,
+        callsign: str | None = None,
+        aircraft_type: str | None = None,
+        closest_distance_km: float | None = None,
+        closest_altitude_ft: int | None = None,
+        flight_id: str | None = None,
+        reported: bool = False,
+        report_label: str = "nicht gemeldet",
+        email_status: str | None = None,
+        recent_rows: list[dict[str, Any]] | None = None,
+        recent_traces: list[str] | None = None,
+    ) -> None:
+        self.set_state(
+            f"{self.entity_prefix}_last_alert",
+            state=state,
+            attributes={
+                "friendly_name": f"{self.display_name} Letzter Alarm",
+                "icon": "mdi:bell-ring",
+                "time": time,
+                "callsign": callsign,
+                "aircraft_type": aircraft_type,
+                "closest_distance_km": closest_distance_km,
+                "closest_altitude_ft": closest_altitude_ft,
+                "flight_id": flight_id,
+                "reported": reported,
+                "report_label": report_label,
+                "email_status": email_status,
+                "trace": trace,
+                "rules": rules or [],
+                "overflight_end": overflight_end,
+                "recent_rows": recent_rows or [],
+                "recent_traces": recent_traces or [],
+            },
+        )
+
+    def _recent_alert_overflights(self, *, limit: int = 12) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for item in reversed(list(self.runner.store.get("completed", []))):
+            if not item.get("triggered_rules"):
+                continue
+            rows.append(item)
+            if len(rows) >= limit:
+                break
+        return rows
+
+    def _publish_alert_from_overflight(
+        self,
+        overflight: dict[str, Any],
+        *,
+        rules: list[str] | None = None,
+        ac: dict[str, Any] | None = None,
+    ) -> None:
+        matched = list(rules if rules is not None else (overflight.get("triggered_rules") or []))
+        callsign = overflight.get("callsign") or overflight.get("icao24") or "unknown"
+        dist = overflight.get("closest_distance_km")
+        alt = overflight.get("closest_altitude_ft")
+        recent = self._recent_alert_overflights(limit=12)
+        # Keep the tip overflight first even if the list window somehow drifts.
+        if overflight.get("id") and all(r.get("id") != overflight.get("id") for r in recent):
+            recent = [overflight, *recent][:12]
+        recent_rows = [self.engine.recent_alert_row(item) for item in recent]
+        recent_traces = [self.engine.format_recent_alert_trace(row) for row in recent_rows]
+        self._publish_last_alert(
+            state=self.engine.format_callsign_with_time(overflight),
+            time=self.engine.format_local_hhmm(overflight),
+            callsign=callsign,
+            aircraft_type=overflight.get("aircraft_type") or (ac or {}).get("aircraft_type"),
+            closest_distance_km=(
+                round(float(dist), 1) if isinstance(dist, (int, float)) else None
+            ),
+            closest_altitude_ft=int(alt) if isinstance(alt, (int, float)) else None,
+            flight_id=overflight.get("id"),
+            reported=overflight.get("manual_feedback_status") == "recorded",
+            report_label=self.engine.alert_report_label(overflight),
+            email_status=overflight.get("email_status"),
+            trace=(
+                self.engine.format_recent_trace(overflight)
+                if ac is None
+                else f"{self.engine.format_local_hhmm(overflight)}  {self.engine.format_trace(overflight, ac)}"
+            ),
+            rules=matched,
+            overflight_end=overflight.get("overflight_end") or self.engine.utc_now_iso(),
+            recent_rows=recent_rows,
+            recent_traces=recent_traces,
+        )
+
+    def _latest_alert_overflight(self) -> dict[str, Any] | None:
+        for item in reversed(list(self.runner.store.get("completed", []))):
+            if item.get("triggered_rules"):
+                return item
+        return None
+
+    def _ensure_last_alert(self) -> None:
+        """Recreate sensor after AppDaemon restarts (entity only lived in HA memory)."""
+        entity_id = f"{self.entity_prefix}_last_alert"
+        if self.entity_exists(entity_id):
+            return
+        item = self._latest_alert_overflight()
+        if item is not None:
+            self._publish_alert_from_overflight(item)
+            return
+        self._publish_last_alert(state="none", trace=None, rules=[], overflight_end=None)
+
+    def _refresh_last_alert_from_archive(self) -> None:
+        """Keep tip + recent alert list + report flags in sync each poll."""
+        item = self._latest_alert_overflight()
+        if item is None:
+            return
+        self._publish_alert_from_overflight(item)
+
+    def _on_alert(
+        self,
+        overflight: dict[str, Any],
+        ac: dict[str, Any] | None,
+        rules: list[str],
+    ) -> None:
+        trace = self.engine.format_trace(overflight, ac)
+
+        self._publish_alert_from_overflight(overflight, rules=rules, ac=ac)
+
+        self.fire_event(
+            self._event_name("alert"),
+            trace=trace,
+            rules=rules,
+            callsign=overflight.get("callsign"),
+            icao24=overflight.get("icao24"),
+            closest_distance_km=overflight.get("closest_distance_km"),
+            closest_altitude_ft=overflight.get("closest_altitude_ft"),
+            aircraft_type=overflight.get("aircraft_type"),
+        )
+
+        # No push notifications. Complaint mail is delayed
+        # (`delay_after_overflight_minutes`) via `_process_due_emails()`.
+        # Manual feedback + optional mail use the button path.

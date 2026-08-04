@@ -1,0 +1,106 @@
+# Overflight Monitor
+
+Overflight Monitor verwandelt einzelne, flüchtige Überflüge in eine belastbare
+Langzeitdokumentation. Damit werden wiederkehrende Flugrouten, zeitliche Muster,
+Veränderungen und mögliche Lärmbelastungen über Wochen, Monate und Jahre
+sichtbar – nachvollziehbar, datengestützt und unter Kontrolle des Nutzers.
+
+Die Home-Assistant-Anwendung erkennt relevante Flüge in einem konfigurierbaren
+Radius, verbindet technische Flugdaten mit persönlichem „zu laut“-Feedback und
+stellt aktuelle sowie historische Informationen im Dashboard bereit.
+Benachrichtigungen und E-Mails sind optionale, ausdrücklich kontrollierte
+Funktionen.
+
+## Vision und fachliches Ziel
+
+Das Projekt schafft eine verlässliche Brücke zwischen persönlicher Wahrnehmung
+und objektiven Flugdaten. Es soll nicht nur zeigen, welches Flugzeug sich gerade
+in der Nähe befindet, sondern langfristig beantworten:
+
+- Wann und wie häufig treten relevante Überflüge auf?
+- Welche zeitlichen, räumlichen und saisonalen Muster entstehen?
+- Wie verändern sich Flugrouten, Flughöhen und wahrgenommene Belastung?
+- Welche einzelnen Beobachtungen lassen sich durch technische Daten belegen?
+
+Die Langzeitaufzeichnung ist deshalb ein fachlicher Kern des Produkts.
+Historische Daten müssen Updates, Neustarts, Providerstörungen und spätere
+Migrationen nachvollziehbar überstehen. Archivintegrität, sichere
+Persistierung, kontrollierte Migrationen und langfristige Auswertbarkeit haben
+Vorrang vor kurzfristigen Komfortfunktionen.
+
+Technisch bleibt das vorhandene JSON-/Home-Assistant-Archiv zunächst die
+verbindliche Quelle. Ein optionales SQLite-Facharchiv speichert einzelne Flüge
+langfristig und ohne Standard-Löschfrist. Es ist standardmäßig deaktiviert und
+darf erst nach einem geprüften Home-Assistant-/Synology-Backup und Restore
+aktiviert werden.
+
+Externe Kommunikation bleibt immer eine bewusste Entscheidung. Das System darf
+Feedback und E-Mails vorbereiten, aber nicht ohne eindeutige Freigabe an externe
+Empfänger senden.
+
+## Lokale Struktur
+
+- `appdaemon/` ist die **einzige** Quell- und Deploy-Wurzel (Installer,
+  `apps.yaml`, App unter `appdaemon/apps/overflight_monitor/`)
+- Live auf HA: Addon-Pfad `…/apps/overflight_monitor` (entspricht dem Paket
+  unter `appdaemon/apps/`); Archiv in HA-`.storage`, Mail-Log unter App-`data/`
+- `data/` im Repo-Root: lokale Diagnose-/CLI-Artefakte (nicht die Live-Quelle)
+- `ha-diagnostics/` enthält nur lokale Diagnosekopien
+- `dashboard/` lokale Lovelace-Spiegel
+
+Kein zweites Root-`apps/`-Spiegelverzeichnis mehr (entfernt `260804.05`).
+
+## Wichtige Dateien
+
+- [projektstatus.md](./projektstatus.md)
+- [anforderungen.md](./anforderungen.md)
+- [technikkonzept.md](./technikkonzept.md)
+- [email-texte.md](./email-texte.md) — Zeitslots, Quota, Präsenz, Textstil
+- [installation-appdaemon.md](./installation-appdaemon.md)
+- [build_deploy_handover.md](./build_deploy_handover.md)
+- [appdaemon/readme.md](./appdaemon/readme.md)
+
+## Nutzung
+
+1. Für Änderungen immer `appdaemon/` als Ausgangspunkt nehmen.
+2. Vor technischen Änderungen die Stop-Gates und offenen Findings in
+   [code_review_findings.md](./code_review_findings.md) erfüllen.
+3. Deployment ausschließlich nach
+   [installation-appdaemon.md](./installation-appdaemon.md) durchführen.
+4. Site-Dateien (`config.site.json`) und `apps.yaml` nur **lokal** pflegen
+   (gitignored); Vorlagen: `*.example`.
+5. AppDaemon erst nach lokalem Test und dokumentierter Freigabe neu starten.
+6. Bei jeder Code-, Dashboard- oder Live-Konfigurationsänderung: Releases-
+   Tabelle in diesem README, `DEPLOYED_VERSION` und die betroffene Dokumentation
+   im selben Arbeitsschritt aktualisieren (Regel
+   `.cursor/rules/release-changelog-docs.mdc`).
+
+## Hinweis
+
+Personen-, Adress- und E-Mail-Daten gehören nur in gitignorierte Live-Dateien
+(`apps.yaml`, `secrets.yaml`, `config.site.json`, …) bzw. HA-Secrets – nie ins
+Repo. Guard: `tests/test_no_pii.py` + Regel `.cursor/rules/no-pii.mdc`.
+
+**Arbeitsweise:** Alle Änderungen immer zuerst lokal im Repo vorbereiten und prüfen, Dokumentation mitziehen, danach erst nach Prod (AppDaemon-Addon / HA-Dashboard) bringen. Siehe `.cursor/rules/local-first-then-prod.mdc`.
+
+## Releases
+
+Ein Log: Release-ID = Changelog. Quelle: `DEPLOYED_VERSION` /
+`sensor.overflight_monitor_version`. Format **`YYMMDD.NN`** (Tageslauf `.01`–`.99`).
+Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
+
+| Release | Changelog Entry |
+| --- | --- |
+| `260804.08` | Persönliche Spuren aus trackbaren Dateien; `apps.yaml`/`secrets`/Site gitignored; Examples + `test_no_pii`; Default-Notify anonym. |
+| `260804.07` | Doku auf Live-Stand (Status/Anforderungen/Technik/E-Mail-Texte); Quote-Uhr + Heuristik dokumentiert; Legacy-Altitude: Misconfig-Clamp, Float-/Probability-Tests; Findings Paket C + P2/P3 geschlossen. |
+| `260804.06` | Code-Audit: Tests für Deliver-Fail, Release-ID-Validierung, `slots=[]`+`never`; Disposition greift vor `slots_disabled`; Findings bereinigt (offen: SQLite-Host, Miss-Toleranz, Enrichment, …). |
+| `260804.05` | Root-`apps/`-Spiegel entfernt; einzige Quelle `appdaemon/`. Tests/Doku/`.gitignore`/Rules bereinigt; Installer-Tests auf `YYMMDD.NN`. Config/Texte waren bytegleich zum Spiegel. Live-Archiv weiter HA-`.storage`; App-`data/` + Repo-`data/` unangetastet. |
+| `260804.04` | Arbeitsregel: bei jeder Änderung Releases-Tabelle + `DEPLOYED_VERSION` + betroffene Doku nachziehen (`.cursor/rules/release-changelog-docs.mdc`). |
+| `260804.03` | Releases + Changelog als eine Tabelle; Schema `YYMMDD.NN` verbindlich; Sensor-Attribut `version_scheme`. |
+| `260804.02` | Alarmliste: Gate-Unterdrückungen (Kanal/Mail aus, Startup) nur noch „nicht gemeldet“; „keine Regel“ statt „nicht gewählt“. |
+| `260804.01` | Kein Auto-Mail-Backlog beim Wiedereinschalten von Extern/Master; fällige Mails bei Kanal aus werden verworfen statt gestapelt. |
+| `260731.03` | P1: Mail-Button bypassed Disposition; Sample-Quote zählt nur echte Sample-Disposition. |
+| `260731.02` | Regel-`email_action` (always / sample / never) ersetzt reine Höhen-Policy. |
+| `260731.01` | Altitude-/Stichproben-Policy (Vorstufe zu `email_action`). |
+| `260729.01` | Install-Deploy: Dashboard (Distanz, Höhen, Statuskachel), Mail-Footer, Auto-Mail + Slot-Texte + Dry-Run intern, Mail-Button, Feedback-Sensor, Entity `hat_gestort`, Overview-Shortcut; Push entfernt. |
+| `260728.01` | `sensor.overflight_monitor_version` aus `DEPLOYED_VERSION`. |

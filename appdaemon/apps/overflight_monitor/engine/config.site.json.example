@@ -1,0 +1,101 @@
+{
+  "location": {
+    "name": "Home / Observation point",
+    "latitude": 0.0,
+    "longitude": 0.0
+  },
+  "reference_airport": {
+    "name": "Nearest major airport",
+    "icao": "EDXX",
+    "latitude": 0.0,
+    "longitude": 0.0
+  },
+  "calibration": {
+    "corridor_distance_km_lt": 8,
+    "corridor_altitude_ft_lt": 10000,
+    "loud_distance_km_lt": 6,
+    "loud_altitude_ft_lt": 8000,
+    "audible_distance_km_lt": 6,
+    "audible_altitude_ft_lt": 12000
+  },
+  "alert_rules": [
+    {
+      "name": "Reference airport departure – loud",
+      "muc_related": true,
+      "distance_km_lt": 6,
+      "altitude_ft_lt": 8000,
+      "email_template": "disturbed"
+    },
+    {
+      "name": "Reference airport departure – corridor",
+      "muc_related": true,
+      "distance_km_lt": 8,
+      "altitude_ft_lt": 10000,
+      "email_template": "neutral"
+    },
+    {
+      "name": "Very close and low",
+      "distance_km_lt": 6,
+      "altitude_ft_lt": 10000,
+      "email_template": "disturbed"
+    },
+    {
+      "name": "Large aircraft close and low",
+      "distance_km_lt": 8,
+      "altitude_ft_lt": 12000,
+      "email_template": "humorous",
+      "aircraft_type_in": [
+        "A388",
+        "B748",
+        "A359",
+        "A35K",
+        "A333",
+        "B77W",
+        "B773",
+        "B789"
+      ]
+    }
+  ],
+  "email": {
+    "from_name": "Sender Name",
+    "from_email": "sender@example.com",
+    "reply_to_name": "Sender Name",
+    "reply_to_email": "sender@example.com",
+    "to": [
+      "authority@example.com"
+    ],
+    "bcc": [
+      "sender@example.com"
+    ],
+    "footer": "Vorname Nachname\nStraße 1\n12345 Ort",
+    "texts_file": "email_texts.site.json",
+    "templates": {
+      "neutral": {
+        "subject": "Fluglärmmeldung: Überflug über Musterort",
+        "body": "Guten Tag sehr geehrte Damen und Herren.\n\nAm {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Bitte prüfen Sie, ob der Abflug so verändert werden kann, dass Musterort weniger belastet wird. Ich bitte Sie dies zur Kenntnis zu nehmen.\n\nMit freundlichen Grüßen."
+      },
+      "disturbed": {
+        "subject": "Beschwerde: Überflug über Musterort",
+        "body": "Guten Tag sehr geehrte Damen und Herren.\n\nAm {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Es wäre an der Zeit, dass die Abflüge verändert werden, damit wir in Musterort nicht ständig dieser Störung ausgesetzt sind. Ich bitte Sie dies ernsthaft zur Kenntnis zu nehmen.\n\nMit genervten Grüßen."
+      },
+      "humorous": {
+        "subject": "Überflug über Musterort – Ohren melden sich",
+        "body": "Guten Tag sehr geehrte Damen und Herren.\n\nAm {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Unsere Ohren wären dankbar, wenn der Abflug einen kleinen Umweg nehmen könnte. Ich bitte Sie dies zur Kenntnis zu nehmen.\n\nMit hörbaren Grüßen."
+      }
+    },
+    "dry_run": {
+      "enabled": true,
+      "to": [
+        "sender@example.com"
+      ],
+      "bcc": []
+    },
+    "presence": {
+      "mode": "home_only",
+      "entity": "device_tracker.example_phone",
+      "home_states": [
+        "home"
+      ]
+    }
+  }
+}

@@ -1,0 +1,190 @@
+{
+  "location": {
+    "name": "Observer location",
+    "latitude": 48.0,
+    "longitude": 11.0,
+    "_placeholder": true
+  },
+  "reference_airport": {
+    "name": "Reference airport",
+    "icao": "ICAO",
+    "latitude": 0.0,
+    "longitude": 0.0,
+    "_placeholder": true
+  },
+  "detection": {
+    "radius_km": 12,
+    "poll_interval_seconds": 15,
+    "dedup_window_minutes": 30,
+    "exit_miss_polls": 3
+  },
+  "enrichment": {
+    "retry_after_minutes": 5,
+    "lazy_interval_minutes": 10,
+    "max_per_cycle": 6,
+    "only_corridor": true,
+    "max_attempts": 4
+  },
+  "filters": {
+    "only_muc_related": false,
+    "ignore_light_aircraft": true
+  },
+  "logging": {
+    "track_distance_km_lt": 8
+  },
+  "calibration": {
+    "corridor_distance_km_lt": 8,
+    "corridor_altitude_ft_lt": 10000,
+    "loud_distance_km_lt": 6,
+    "loud_altitude_ft_lt": 8000,
+    "audible_distance_km_lt": 6,
+    "audible_altitude_ft_lt": 12000
+  },
+  "email": {
+    "enabled": false,
+    "delay_after_overflight_minutes": 5,
+    "delay_after_overflight_minutes_min": 3,
+    "delay_after_overflight_minutes_max": 10,
+    "from_name": "Sender Name",
+    "from_email": "sender@example.com",
+    "reply_to_name": "Sender Name",
+    "reply_to_email": "sender@example.com",
+    "to": [
+      "recipient@example.com"
+    ],
+    "bcc": [],
+    "dry_run": {
+      "enabled": true,
+      "to": [
+        "sender@example.com"
+      ],
+      "bcc": []
+    },
+    "presence": {
+      "mode": "always",
+      "entity": "",
+      "home_states": [
+        "home"
+      ]
+    },
+    "sampling": {
+      "probability": 1.0,
+      "max_per_slot_per_day": 3
+    },
+    "texts_file": "email_texts.json.example",
+    "slots": [
+      {
+        "id": "nachtflugverbot",
+        "label": "Nachtflugverbot",
+        "start_hour": 0,
+        "end_hour": 6,
+        "max_emails_per_day": 5
+      },
+      {
+        "id": "morning",
+        "label": "Morgen",
+        "start_hour": 6,
+        "end_hour": 8,
+        "max_emails_per_day": 3
+      },
+      {
+        "id": "day",
+        "label": "Tag",
+        "start_hour": 8,
+        "end_hour": 15,
+        "max_emails_per_day": 5
+      },
+      {
+        "id": "afternoon",
+        "label": "Nachmittag",
+        "start_hour": 15,
+        "end_hour": 18,
+        "max_emails_per_day": 4
+      },
+      {
+        "id": "evening",
+        "label": "Abend",
+        "start_hour": 18,
+        "end_hour": 21,
+        "max_emails_per_day": 4
+      },
+      {
+        "id": "night",
+        "label": "Nacht",
+        "start_hour": 21,
+        "end_hour": 24,
+        "max_emails_per_day": 3
+      }
+    ],
+    "footer": "Name\nAddress",
+    "default_template": "disturbed",
+    "templates": {
+      "neutral": {
+        "subject": "Fluglärmmeldung: Überflug über Musterort",
+        "body": "Guten Tag sehr geehrte Damen und Herren.\n\nAm {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Bitte prüfen Sie, ob der Abflug so verändert werden kann, dass Musterort weniger belastet wird. Ich bitte Sie dies zur Kenntnis zu nehmen.\n\nMit freundlichen Grüßen."
+      },
+      "disturbed": {
+        "subject": "Beschwerde: Überflug über Musterort",
+        "body": "Guten Tag sehr geehrte Damen und Herren.\n\nAm {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Es wäre an der Zeit, dass die Abflüge verändert werden, damit wir in Musterort nicht ständig dieser Störung ausgesetzt sind. Ich bitte Sie dies ernsthaft zur Kenntnis zu nehmen.\n\nMit genervten Grüßen."
+      },
+      "humorous": {
+        "subject": "Überflug über Musterort – Ohren melden sich",
+        "body": "Guten Tag sehr geehrte Damen und Herren.\n\nAm {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Unsere Ohren wären dankbar, wenn der Abflug einen kleinen Umweg nehmen könnte. Ich bitte Sie dies zur Kenntnis zu nehmen.\n\nMit hörbaren Grüßen."
+      }
+    }
+  },
+  "opensky": {
+    "client_id": "",
+    "client_secret": ""
+  },
+  "long_term_storage": {
+    "enabled": false,
+    "database_path": "data/overflights.sqlite",
+    "snapshot_path": "data/backup/overflights-snapshot.sqlite",
+    "snapshot_interval_hours": 24
+  },
+  "alert_rules": [
+    {
+      "name": "Reference airport departure – loud",
+      "muc_related": true,
+      "distance_km_lt": 6,
+      "altitude_ft_lt": 8000,
+      "email_template": "disturbed"
+    },
+    {
+      "name": "Reference airport departure – corridor",
+      "muc_related": true,
+      "distance_km_lt": 8,
+      "altitude_ft_lt": 10000,
+      "email_template": "neutral"
+    },
+    {
+      "name": "Very close and low",
+      "distance_km_lt": 6,
+      "altitude_ft_lt": 10000,
+      "email_template": "disturbed"
+    },
+    {
+      "name": "Large aircraft close and low",
+      "distance_km_lt": 8,
+      "altitude_ft_lt": 12000,
+      "email_template": "humorous",
+      "aircraft_type_in": [
+        "A388",
+        "B748",
+        "A359",
+        "A35K",
+        "A333",
+        "B77W",
+        "B773",
+        "B789"
+      ]
+    }
+  ],
+  "paths": {
+    "database": "data/overflights.txt",
+    "email_log": "data/emails.log",
+    "error_log": "data/errors.log",
+    "track_log": "data/track.jsonl"
+  }
+}

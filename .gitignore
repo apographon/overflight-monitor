@@ -1,0 +1,39 @@
+# Local project snapshot
+data/
+docs/
+git-docs/
+overflight-monitor-source/
+ha-diagnostics/
+
+# Python / venv
+.venv/
+venv/
+**/__pycache__/
+*.pyc
+
+# ─── NEVER commit personal / live secrets ───────────────────────────
+# Live AppDaemon wiring (notify names, phone tracker, local paths)
+appdaemon/apps.yaml
+appdaemon/secrets.yaml
+appdaemon/secrets.yaml.local
+
+# Site identity, addresses, real email footers, live complaint texts
+appdaemon/apps/overflight_monitor/engine/config.json
+appdaemon/apps/overflight_monitor/engine/config.site.json
+appdaemon/apps/overflight_monitor/engine/email_texts.json
+appdaemon/apps/overflight_monitor/engine/email_texts.site.json
+
+# Runtime under the app package (local smoke / addon mirror)
+appdaemon/apps/overflight_monitor/data/
+
+# Optional runtime artifacts if they appear later
+.storage/
+home-assistant_v2.db
+home-assistant_v2.db-wal
+home-assistant_v2.db-shm
+
+# Editor / OS
+.DS_Store
+*.swp
+.idea/
+.vscode/

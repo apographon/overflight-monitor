@@ -1,0 +1,34 @@
+---
+# Canonical AppDaemon deploy EXAMPLE (safe to commit).
+# Copy to apps.yaml (gitignored) and fill local notify / helpers / secrets.
+#
+# OpenSky: /config/secrets.yaml → !secret opensky_client_id / _secret
+# Standort + Signatur: engine/config.site.json (gitignored)
+
+overflight_monitor:
+  module: overflight_monitor
+  class: OverflightMonitor
+  project_dir: /config/appdaemon/apps/overflight_monitor
+  app_dir: /config/appdaemon/apps/overflight_monitor
+  config: /config/appdaemon/apps/overflight_monitor/engine/config.site.json
+  poll_interval: 15
+  display_name: Overflight Monitor
+  entity_prefix: sensor.overflight_monitor
+  email_notify_service: notify.overflight_monitor_intern
+  email_external_notify_service: notify.overflight_monitor_external
+  email_trigger_entity: input_button.overflight_monitor_hat_gestort
+  email_kill_switch_entity: input_boolean.overflight_monitor_e_mail_aktiv
+  email_dry_run_entity: input_boolean.overflight_monitor_email_dry_run
+  email_external_communication_entity: input_boolean.overflight_monitor_external_communication_helper
+  # always | home_only | away_only
+  email_presence_mode: always
+  email_presence_entity: device_tracker.example_phone
+  email_presence_home_states:
+    - home
+  opensky_client_id: !secret opensky_client_id
+  opensky_client_secret: !secret opensky_client_secret
+  paths:
+    database: data/overflights.txt
+    email_log: data/emails.log
+    error_log: data/errors.log
+    track_log: data/track.jsonl

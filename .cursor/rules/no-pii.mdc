@@ -1,0 +1,33 @@
+---
+description: Persönliche Daten niemals in commit-fähige Dateien schreiben
+alwaysApply: true
+---
+
+# Keine persönlichen Spuren im Repo
+
+**NIEMALS** in trackbare Dateien (alles außer gitignored Live-Dateien):
+
+- echte Namen, private E-Mails, Telefonnummern, Straßenadressen
+- persönliche HA-Entities (`notify.<name>`, `device_tracker.<phone>`)
+- OpenSky-/SMTP-Credentials, Client-IDs, Secrets
+- Live-Signaturen / Footer aus der echten `config.site.json`
+
+## Erlaubt nur lokal (gitignored)
+
+- `appdaemon/apps.yaml`
+- `appdaemon/secrets.yaml`
+- `engine/config.site.json`
+- `engine/email_texts.site.json` / `email_texts.json`
+- `data/`, `ha-diagnostics/`
+
+## Commit-fähig
+
+- `*.example` / `apps.yaml.example` / `config.site.json.example` /
+  `secrets.yaml.example` mit Platzhaltern (`observer@example.com`,
+  `notify.overflight_monitor_external`, `device_tracker.example_phone`)
+- Tests mit synthetischen Adressen (`@example.com`)
+
+## Guard
+
+`tests/test_no_pii.py` muss grün bleiben. Bei neuen persönlichen Mustern
+die Forbidden-Liste dort ergänzen.

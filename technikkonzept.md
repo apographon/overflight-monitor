@@ -1,0 +1,321 @@
+# Overflight Monitor – Technikkonzept
+
+**Stand:** 04.08.2026 (`260804.07`)  
+**Zielplattform:** Home Assistant mit AppDaemon
+
+## Architektur
+
+Der Overflight Monitor ist eine AppDaemon-App unter **`appdaemon/`** (einzige
+Repo-Quelle), die ADS-B pollt, Überflüge speichert und sie in Home Assistant
+bereitstellt. OpenSky dient der späteren Routen-Anreicherung.
+
+## Kernbausteine
+
+- Polling im konfigurierbaren Intervall
+- Deduplication über ICAO24 und Zeitfenster
+- Persistente Speicherung (HA-`.storage`; optional SQLite deaktiviert)
+- Kontrollierter E-Mail-Versand (Master/Intern/Extern + `email_action`)
+- Dashboard- und Helper-Integration in Home Assistant
+
+## Konfigurationsprinzip
+
+Alle standort- und personenspezifischen Werte liegen in `config.site.json` und
+`email_texts.site.json` (nicht im Git) bzw. in Home-Assistant-Secrets. Im
+Repository bleiben nur generische Basis- und Example-Dateien
+(`config.base.json`, `*.example`).
+
+### Calibration = lokale Heuristik
+
+Block `calibration` (Korridor-/Laut-/Hörbar-Schwellen Distanz×Höhe) und
+MUC-bezogene Regelannahmen sind **standortkalibriert** (z. B. Poing/EDDM),
+keine universelle Physik. Andere Standorte müssen die Werte neu setzen.
+Dashboard-Kennzahlen (Korridor heute, Hörbar, …) nutzen dieselben Schwellen.
+
+## Datenfluss
+
+1. ADS-B liefert Live-Positionen.
+2. Die App prüft Radius, Höhe und weitere Schwellen.
+3. Relevante Überflüge werden gespeichert.
+4. Optional werden Notifications oder E-Mails ausgelöst.
+5. Das Dashboard zeigt Zustand und Verlauf an.
+
+## Betriebsregeln
+
+- Keine harten Ortswerte im Code
+- Keine privaten Absender- oder Empfängerdaten in der Doku
+- Legacy-Kompatibilität nur über separate Shim-Dateien
+
+## Langzeitdaten
+
+### Ziel
+
+Home Assistant bleibt für aktuelle Zustände, kurzfristige Historie und
+verdichtete Dashboard-Kennzahlen zuständig. Der Overflight Monitor führt ein
+eigenes langfristiges Facharchiv mit einzelnen Flügen. Die Aufbewahrungszeit des
+Home-Assistant-Recorders muss dafür nicht verlängert werden.
+
+Das Langzeitarchiv verwendet SQLite als einzelne lokale Datei. Es benötigt
+keinen Datenbankserver, keinen Netzwerkport und keine eigene
+Benutzerverwaltung.
+
+Vorgesehene, konfigurierbare Pfade:
+
+```text
+data/overflights.sqlite
+data/backup/overflights-snapshot.sqlite
+```
+
+Der tatsächliche Hostpfad muss beim Deployment nachgewiesen und einem
+Home-Assistant- oder AppDaemon-Backupbestandteil eindeutig zugeordnet werden.
+
+Die Implementierung ist standardmäßig deaktiviert:
+
+```json
+{
+  "long_term_storage": {
+    "enabled": false,
+    "database_path": "data/overflights.sqlite",
+    "snapshot_path": "data/backup/overflights-snapshot.sqlite",
+    "snapshot_interval_hours": 24
+  }
+}
+```
+
+Bei `enabled=false` wird keine SQLite-Datei angelegt oder verändert. Bei der
+ersten kontrollierten Aktivierung wird das vollständige JSON-/HA-Archiv in
+eine temporäre SQLite-Datei importiert, geprüft und erst danach atomar unter
+dem Zielnamen sichtbar. JSON bleibt bis zu einer späteren, eigenen
+Cutover-Entscheidung die verbindliche Quelle.
+
+### Fachlicher Datensatz
+
+Eine Zeile in `overflights` repräsentiert genau einen fachlich geprüften Flug.
+Der stabile Schlüssel ist die bestehende `flight_id`.
+
+| Feldgruppe | Inhalt |
+|---|---|
+| Identität | `flight_id`, `icao24`, `callsign`, Registrierung, Flugzeugtyp |
+| Zeit | Start, Ende und nächster Punkt in UTC; lokale Auswertung wird mit gespeicherter Zeitzone abgeleitet |
+| Route | Abflug, Ziel, Quelle und Vertrauensniveau |
+| Geometrie | geringste Entfernung, Höhe und Position am nächsten Punkt, Korridor/Bearing |
+| Klassifikation | `is_overflight`, Klassifikationsgrund und Regelversion |
+| Wetter | Zeitpunkt, Quelle, Zustand, Bewölkung, Niederschlag, Sonne und Temperatur |
+| Feedback | Status, Typ, Zeitpunkt und Quelle des manuellen Feedbacks |
+| Kommunikation | externer Mailstatus, Übergabezeitpunkt, Policy-Code und Idempotency-Key |
+| Audit | Schema-Version, Erstellungs-/Änderungszeit und optionaler verlustfreier Legacy-Payload |
+
+`is_overflight` ist nur sinnvoll, wenn auch fachlich geprüfte
+Nicht-Überflüge gespeichert werden. Welche Grundgesamtheit gespeichert wird,
+muss vor Aktivierung verbindlich definiert werden.
+
+### Wetter
+
+Der Wetterzustand wird für jeden Flug erfasst, nicht nur bei manuellem
+Feedback. Nur so gibt es eine Vergleichsgruppe für spätere Abhängigkeitsanalysen.
+
+Vorgesehene Felder:
+
+```text
+weather_observed_at
+weather_source_entity
+weather_status
+weather_condition
+cloud_coverage_percent
+precipitation
+precipitation_mm
+sun_visible
+temperature_c
+```
+
+Nicht verfügbare Wetterdaten blockieren niemals die Speicherung eines Flugs.
+`weather_status` dokumentiert `available`, `partial`, `unavailable` oder
+`not_configured`; unbekannte Einzelwerte bleiben `NULL`.
+
+### Manuelles Feedback
+
+Feedback ist unabhängig von E-Mail und deren Freigabe-Schalter:
+
+```text
+manual_feedback_status   # none | recorded
+manual_feedback_type     # z. B. disturbed („Hat gestört“)
+manual_feedback_at
+manual_feedback_source   # Entity-ID des Buttons
+manual_feedback_count    # Anzahl Presses amselben Flug
+```
+
+Der Button `input_button.overflight_monitor_hat_gestort` speichert Feedback **vor** dem
+optionalen Mailversuch und persistiert es im HA-Archiv. Ein blockierter oder
+fehlgeschlagener Mailversand rollt Feedback nicht zurück.
+
+Hinweis: Die Helper-Storage-ID lautet weiterhin `poingair_hat_gestort`; relevant
+für AppDaemon/Dashboard ist die **entity_id**
+`input_button.overflight_monitor_hat_gestort` (Regressionstest:
+`tests/test_entity_naming.py`).
+
+**Überschreibungsregel:** Erneutes Drücken am selben Flug aktualisiert Typ,
+Quelle und Zeitstempel und erhöht `manual_feedback_count`. So bleibt die
+letzte subjektive Bewertung am Flug sichtbar, Mehrfachmeldungen bleiben
+zählbar für spätere Musteranalysen.
+
+Sichtbarer Kurzstatus: `sensor.overflight_monitor_last_feedback`.
+
+### Externe E-Mail
+
+Automatischer Versand (AppDaemon/HA) folgt der Engine-Logik:
+
+1. Überflug ist abgeschlossen;
+2. Auto-Mail-Delay ist abgelaufen (zufällig 3–10 Minuten nach
+   `overflight_end`, gespeichert als `email_due_at`);
+3. mindestens eine `alert_rules`-Regel trifft zu;
+4. Freigabe-Schalter (`email.kill_switch_entity`, UI „E-Mail aktiv“) steht auf
+   `on` (fail-closed);
+5. Intern- und/oder Extern-Kanal freigeschaltet;
+6. Präsenz laut `email.presence` / `apps.yaml` erlaubt Versand
+   (`always` oder `home_only`);
+7. Disposition `email_action`: **always > never > sample**; Sample mit
+   Stunden-Quote an der **Überflugzeit** (nicht Sendezeit) — siehe
+   [email-texte.md](./email-texte.md);
+8. Zeitslot vor allem für Text/Ton; Legacy-Slot-Quota nur ohne Regel-Actions;
+9. Empfänger je Kanal (Intern = Dry-Run-Ziele, Extern = Behörden-`to`);
+10. Erfolg setzt `email_sent` / `email_status` sowie Slot-/Ton-Metadaten
+    (keine Subject/Body-Templates am Flug).
+
+Beim Start und beim Wiedereinschalten von Master/Kanälen wird offene
+Mail-Schuld unterdrückt (`suppressed_*`) — kein Backlog-Nachversand.
+
+Der manuelle Button (`input_button.overflight_monitor_hat_gestort`) speichert zuerst
+subjektives Feedback am Flug (`manual_feedback_*`), danach optional Mail über
+denselben Notify-/Empfänger-Pfad. Mail wählt Slot-Texte immer neu und
+**bypassed** Disposition/Sample-Quote. **Nur Flüge der letzten 15 Minuten**;
+**Doppelklick-Schutz** 30 s. Details: [email-texte.md](./email-texte.md).
+
+Push-Benachrichtigungen sind nicht vorgesehen; Kanal für Beschwerden ist E-Mail.
+
+Details zu Slots, Platzhaltern und Beispielstil:
+[email-texte.md](./email-texte.md).
+
+Ein Boolean allein kann nicht zwischen Auswahl, Blockade, interner Simulation,
+Übergabe und Fehler unterscheiden. Verbindliche Zustände (Auszug):
+
+```text
+not_selected
+slot_quota
+no_slot
+sample_miss
+presence_not_home   # nur als Defer-Grund im Log, nicht terminal
+blocked
+internal_dry_run
+submitted
+failed
+suppressed_before_auto_mail
+legacy_unknown
+```
+
+Zusätzliche Felder:
+
+```text
+external_email_sent
+external_email_submitted_at
+external_email_policy_code
+external_email_idempotency_key
+```
+
+`external_email_sent=true` gilt ausschließlich bei Status `submitted` und
+bedeutet: Der Auftrag wurde an den externen Home-Assistant-Notify-Service
+übergeben. Eine tatsächliche SMTP-Zustellung darf ohne Delivery-Nachweis nicht
+behauptet werden.
+
+`legacy_unknown` wird nur bei importierten Altbeständen verwendet, deren
+`email_sent=false` keine Unterscheidung zwischen nicht ausgewählt, blockiert,
+Dry-Run oder Fehler erlaubt. Dieser Zustand darf nicht nachträglich geraten
+oder automatisch in `not_selected` umgedeutet werden.
+
+#### E-Mail-Darstellung
+
+Primärquelle der Beschwerdetexte ist `engine/email_texts.site.json` (pro Zeitslot;
+Git-Vorlage: `email_texts.json.example`).
+Fallback-Templates liegen unter `email.templates` in `config.site.json`.
+
+- Betreff (`subject`) ohne Rufzeichen (slotbezogen bzw. `Fluglärmmeldung`);
+  keine englischen Regelnamen, keine lange Uhrzeit und kein flapsiger Ton
+  im Betreff. Der Betreff wird als Notify-`title` an SMTP übergeben;
+- Body als Fließtext mit `{callsign}`, `{date}` (`29.07.2026`), `{time}`
+  (`18:05`), `{altitude_ft}` (`5.500`); Höhe auf 250 ft gerundet;
+- Beispiel: *Guten Abend sehr geehrte Damen und Herren. / Am Abend des
+  29.07.2026 war ein Überflug von DGPAN gegen 18:05 über Poing … deutlich
+  hörbar. Es wäre schön, wenn die Flugzeuge den Abflug verändern könnten … /
+  Vielen Dank und mit freundlichen Grüßen.* Details: [email-texte.md](./email-texte.md).
+- kein Label-Block, keine Entfernungszeile und keine Regelzeile;
+- Footer = Kontaktdaten ohne Grußformel; Grußformel steht im Text (tonabhängig).
+
+Der sichtbare Absender in From/Reply-To kommt aus dem Home-Assistant-SMTP-
+Config-Entry-Feld `sender_name`. AppDaemon-`from_name` / `reply_to_name` steuern
+nur die lokal gebauten Message-Metadaten; der aktuelle SMTP-Notify-Pfad setzt
+From aus `sender_name`. Beide Werte müssen deshalb bewusst gleichgehalten
+werden.
+
+Wichtig: `sender_name` darf **nicht** nur in `.storage/core.config_entries`
+gepatcht werden, solange Home Assistant läuft. HA hält den Config Entry im
+Speicher und schreibt ihn beim Unload/Reload wieder auf die Platte. Änderung
+entweder über UI **Neu konfigurieren** am SMTP-Eintrag oder Core-Neustart, damit
+der Wert von der Platte geladen wird.
+
+Hinweis zur Prüfung: Mails an die eigene Adresse zeigen in Apple Mail oft den
+lokalen Kontonamen statt den From-Header. Zur Kontrolle „Original anzeigen“
+öffnen oder an eine andere Adresse senden.
+
+### Analysen
+
+Das Modell muss mindestens ermöglichen:
+
+- Flüge und bestätigte Überflüge pro Monat;
+- Verteilung und Feedbackquote pro Korridor;
+- Feedbackquote nach Uhrzeit, Wochentag und Jahreszeit;
+- Feedbackquote nach Wetterzustand, Bewölkung, Regen und Temperatur;
+- Anteil extern gemeldeter Flüge;
+- getrennte Auswertung bestätigter und heuristischer Routen.
+
+Abgeleitete Werte wie Monat, Wochentag und Jahreszeit werden aus Zeitstempel und
+Zeitzone berechnet. Sie müssen nicht redundant pro Zeile gespeichert werden.
+
+### Migration
+
+Die Migration ist nicht destruktiv:
+
+1. JSON-Quelle read-only öffnen und SHA-256, Dateigröße, Datensatzanzahl sowie
+   ID-Menge erfassen.
+2. Neue SQLite-Datei zunächst unter einem temporären Pfad anlegen.
+3. Schema-Version und Tabellen in einer Transaktion erzeugen.
+4. Bestehende abgeschlossene Flüge idempotent über `flight_id` importieren.
+5. Alle vorhandenen Legacy-Felder verlustfrei abbilden oder zusätzlich als
+   kanonischen JSON-Payload erhalten.
+6. Anzahl, vollständige ID-Menge, Zeitbereich und definierte Feldsummen mit der
+   Quelle vergleichen.
+7. `PRAGMA integrity_check` ausführen.
+8. Konsistenten SQLite-Snapshot erstellen und ebenfalls prüfen.
+9. JSON-Quelle weder löschen noch umbenennen.
+10. Erst nach Staging-Abnahme die SQLite-Datei als primäre Quelle aktivieren.
+
+Ein Fehler in einem Schritt lässt JSON-Quelle und bisherigen Betrieb
+unverändert.
+
+### Backup und Restore
+
+Die laufende Datenbank wird nicht blind als Einzeldatei kopiert. Der Monitor
+erzeugt mit der SQLite-Backup-API einen konsistenten Snapshot in eine temporäre
+Datei, prüft diesen und ersetzt anschließend den vorherigen Snapshot atomar.
+
+Der Deploy-Agent weist nach:
+
+- welcher Hostpfad gesichert wird;
+- ob das Home-Assistant-Backup auf die Synology den Snapshot enthält;
+- wie viele Backupgenerationen erhalten bleiben;
+- dass ein Restore in ein temporäres Ziel erfolgreich ist;
+- dass Integritätsprüfung, Datensatzanzahl und bekannte Test-IDs stimmen.
+
+### Aufbewahrung
+
+Das primäre Langzeitarchiv besitzt standardmäßig keine automatische Löschung.
+Eine begrenzte Dashboard- oder Arbeitssicht wird über Zeitabfragen erzeugt und
+löscht keine historischen Zeilen. Jede spätere Löschfunktion benötigt
+explizite Konfiguration, Vorschau, Backup und Audit-Nachweis.

@@ -1,0 +1,15 @@
+---
+secrets: /config/appdaemon/secrets.yaml
+appdaemon:
+  latitude: 48.17
+  longitude: 11.713
+  elevation: 518
+  time_zone: Europe/Berlin
+  plugins:
+    HASS:
+      type: hass
+http:
+  url: http://127.0.0.1:5050
+admin:
+api:
+hadashboard:

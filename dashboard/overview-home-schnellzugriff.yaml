@@ -1,0 +1,24 @@
+# Mirror of HA Overview (default lovelace) Schnellzugriff shortcuts
+# related to Overflight Monitor. Source of truth is the live storage-mode
+# dashboard `lovelace` / view `home`. Keep in sync when editing Overview.
+#
+# Guard: tests/test_overview_hat_gestort.py
+
+title: Home Overview — Schnellzugriff (Overflight subset)
+shortcuts:
+  - type: shortcut
+    text: PoingAir
+    icon: mdi:airplane
+    tap_action:
+      action: navigate
+      navigation_path: /poing-air/live
+
+  - type: shortcut
+    text: Hat gestört
+    label: Hat gestört
+    icon: mdi:volume-vibrate
+    tap_action:
+      action: perform-action
+      perform_action: input_button.press
+      target:
+        entity_id: input_button.overflight_monitor_hat_gestort

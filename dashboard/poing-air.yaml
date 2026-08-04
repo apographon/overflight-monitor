@@ -1,0 +1,753 @@
+# Local mirror of the live Home Assistant dashboard `poing-air`.
+# Sidebar title: Overflight Monitor. URL path remains `/poing-air`.
+# Protocol subview: `/poing-air/email-log` (opened via button).
+#
+title: Overflight Monitor
+views:
+  -
+    title: Live
+    path: live
+    type: sections
+    max_columns: 2
+    badges:
+      -
+        entity: sensor.overflight_monitor_version
+        name: Version
+        show_name: true
+        show_state: true
+        show_icon: true
+        icon: "mdi:tag"
+        color: teal
+      -
+        entity: sensor.overflight_monitor_email_guard
+        name: E-Mail-Schutz
+        show_name: true
+        show_state: true
+        show_icon: true
+        icon: "mdi:email-lock"
+        color: red
+      -
+        entity: sensor.overflight_monitor_last_run
+        name: Last Run
+        show_name: true
+        show_state: true
+        show_icon: true
+        icon: "mdi:clock-check-outline"
+        color: grey
+        state_content:
+          - state
+      -
+        entity: sensor.overflight_monitor_active
+        name: Aktiv
+        show_name: true
+        show_state: true
+        color: blue
+      -
+        entity: sensor.overflight_monitor_completed
+        name: Geloggt
+        show_name: true
+        show_state: true
+        color: green
+      -
+        entity: sensor.overflight_monitor_corridor
+        name: Korridor
+        show_name: true
+        show_state: true
+        color: orange
+      -
+        entity: sensor.overflight_monitor_trend
+        name: Trend 7d
+        show_name: true
+        show_state: true
+        color: purple
+      -
+        entity: sensor.overflight_monitor_last_alert
+        name: Alarm
+        show_name: true
+        show_state: true
+        color: red
+    sections:
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Alarm
+            heading_style: title
+            icon: "mdi:bell-ring"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_last_run
+            content: |-
+              {% set last = states('sensor.overflight_monitor_last_run') %}
+              {% set interval = state_attr('sensor.overflight_monitor_last_run', 'poll_interval_seconds') | default(15, true) | int %}
+              {% if last in ['unknown', 'unavailable', 'none', ''] %}
+              **Status:** Poll nicht verfügbar
+              {% else %}
+              {% set age_s = (as_timestamp(now()) - as_timestamp(last)) | int %}
+              {% set next_in = interval - age_s %}
+              {% if next_in < 0 %}{% set next_in = 0 %}{% endif %}
+              {% set stale = age_s > (interval * 3) %}
+              {% if stale %}
+              **Status:** Poll veraltet · letzter Lauf vor {{ age_s }} s
+              {% else %}
+              **Status:** ok · letzter Lauf vor {{ age_s }} s · nächster Poll in ~{{ next_in }} s
+              {% endif %}
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_last_alert
+            content: |-
+              **Letzter Alarm**
+              {% if states('sensor.overflight_monitor_last_alert') in ['unknown','unavailable','','none'] %}
+              _Noch kein Alarm._
+              {% else %}
+              - Rufzeichen: **{{ state_attr('sensor.overflight_monitor_last_alert','callsign') | default('—', true) }}**
+              - Zeit: {{ state_attr('sensor.overflight_monitor_last_alert','time') | default('—', true) }}
+              - Typ: {{ state_attr('sensor.overflight_monitor_last_alert','aircraft_type') | default('—', true) }}
+              - Höhe: {% set a = state_attr('sensor.overflight_monitor_last_alert','closest_altitude_ft') %}{% if a is number %}{{ '{:,}'.format(a|int).replace(',', '.') }} ft{% else %}—{% endif %}
+              - Entfernung: {% set d = state_attr('sensor.overflight_monitor_last_alert','closest_distance_km') %}{% if d is number %}{{ d | round(1) }} km{% else %}—{% endif %}
+              - Meldung: **{{ state_attr('sensor.overflight_monitor_last_alert','report_label') | default('nicht gemeldet', true) }}**
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_last_alert
+            content: |-
+              **Letzte Alarmflüge**
+              {% set lines = state_attr('sensor.overflight_monitor_last_alert','recent_traces') %}
+              {% if lines and lines|length > 0 %}
+              ```
+              {% for t in lines %}{{ t }}
+              {% endfor %}```
+              {% else %}
+              _Noch keine Alarmflüge._
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: tile
+            entity: input_button.overflight_monitor_hat_gestort
+            name: Letzten Alarm melden
+            icon: "mdi:volume-vibrate"
+            color: red
+            show_name: true
+            show_state: false
+            tap_action:
+              action: perform-action
+              perform_action: input_button.press
+              target:
+                entity_id: input_button.overflight_monitor_hat_gestort
+              confirmation:
+                text: Feedback am aktuellen/letzten Alarmflug speichern und bei freigegebener Mail-Policy eine Beschwerde-Mail auslösen?
+            hold_action:
+              action: more-info
+            grid_options:
+              columns: 12
+              rows: 2
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Kommunikationsschutz
+            heading_style: title
+            icon: "mdi:shield-check"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_email_guard
+              - input_boolean.overflight_monitor_e_mail_aktiv
+              - input_boolean.overflight_monitor_email_dry_run
+              - input_boolean.overflight_monitor_external_communication_helper
+            content: |-
+              {% set guard = states('sensor.overflight_monitor_email_guard') %}
+              {% set mail_switch = states('input_boolean.overflight_monitor_e_mail_aktiv') %}
+              {% set internal = states('input_boolean.overflight_monitor_email_dry_run') %}
+              {% set external_helper = states('input_boolean.overflight_monitor_external_communication_helper') %}
+              {% set delivery = state_attr('sensor.overflight_monitor_email_guard', 'delivery_mode') | default('unbekannt', true) %}
+              
+              {% if delivery == 'both' %}
+              **Achtung:** Intern **und** Extern freigegeben (`{{ delivery }}`).
+              {% elif delivery == 'external' %}
+              **Achtung:** Nur externe Zustellung freigegeben.
+              {% elif delivery == 'internal' %}
+              **Hinweis:** Nur interne Zustellung freigegeben.
+              {% elif guard == 'blocked' or delivery == 'none' %}
+              **Kommunikationsschutz aktiv:** kein Mail-Kanal freigegeben. Feedback bleibt möglich.
+              {% else %}
+              Guard: `{{ guard }}` / Modus `{{ delivery }}`.
+              {% endif %}
+              
+              | Prüfung | Wert |
+              |---|---|
+              | E-Mail-Guard | {{ guard }} |
+              | 1 Master | {{ mail_switch }} |
+              | 2 Intern | {{ internal }} |
+              | 3 Extern | {{ external_helper }} |
+              | Zustellmodus | {{ delivery }} |
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: tile
+            entity: input_boolean.overflight_monitor_e_mail_aktiv
+            name: 1 Master
+            icon: "mdi:email-lock"
+            show_name: true
+            show_state: true
+            tap_action:
+              action: toggle
+            hold_action:
+              action: more-info
+            grid_options:
+              columns: 4
+          -
+            type: tile
+            entity: input_boolean.overflight_monitor_email_dry_run
+            name: 2 Intern
+            icon: "mdi:email-check-outline"
+            show_name: true
+            show_state: true
+            tap_action:
+              action: toggle
+            hold_action:
+              action: more-info
+            grid_options:
+              columns: 4
+          -
+            type: tile
+            entity: input_boolean.overflight_monitor_external_communication_helper
+            name: 3 Extern
+            icon: "mdi:email-arrow-right"
+            show_name: true
+            show_state: true
+            tap_action:
+              action: toggle
+              confirmation:
+                text: Externe Empfänger freigeben? Es gehen echte Mails an Behörden. Fortfahren?
+            hold_action:
+              action: more-info
+            grid_options:
+              columns: 4
+          -
+            type: markdown
+            content: "**Regel:** 1 Master an + 2 Intern und/oder 3 Extern. Beide an → zwei Mails. Versand → `emails.log`."
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Heute
+            heading_style: title
+            icon: "mdi:view-dashboard"
+          -
+            type: tile
+            entity: sensor.overflight_monitor_corridor
+            name: Im Korridor
+            icon: "mdi:airplane-marker"
+            color: orange
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 4
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_email_guard
+            content: |-
+              **Mail-Status**
+              {% set g = states('sensor.overflight_monitor_email_guard') %}
+              {% set d = state_attr('sensor.overflight_monitor_email_guard','delivery_mode') %}
+              {% if g in ['unknown','unavailable','none',''] %}_n/v_
+              {% else %}{{ g }}{% if d %} · {{ d }}{% endif %}{% endif %}
+            grid_options:
+              columns: 4
+              rows: 2
+          -
+            type: tile
+            entity: sensor.overflight_monitor_last_alert
+            name: Letzter Alarm
+            icon: "mdi:bell-alert"
+            color: red
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 4
+          -
+            type: tile
+            entity: sensor.overflight_monitor_trend
+            name: Korridor 7 Tage
+            icon: "mdi:chart-line"
+            color: purple
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 4
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Letzter Überflug
+            heading_style: title
+            icon: "mdi:airplane-landing"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_last_overflight
+              - sensor.overflight_monitor_last_alert
+            content: |-
+              **Letzter Überflug**
+              {% if states('sensor.overflight_monitor_last_overflight') not in ['unknown','unavailable',''] %}
+              - Zeit: {{ state_attr('sensor.overflight_monitor_last_overflight','time') | default('--:--') }}
+              - Trace: {{ state_attr('sensor.overflight_monitor_last_overflight','trace') }}
+              - Route: {{ state_attr('sensor.overflight_monitor_last_overflight','route') }}
+              - Typ: {{ state_attr('sensor.overflight_monitor_last_overflight','aircraft_type') }}
+              - Distanz: {% set d = state_attr('sensor.overflight_monitor_last_overflight','closest_distance_km') %}{% if d is number %}{{ d | round(1) }}{% else %}—{% endif %} km
+              - Höhe: {% set a = state_attr('sensor.overflight_monitor_last_overflight','closest_altitude_ft') %}{% if a is number %}{{ '{:,}'.format(a|int).replace(',', '.') }}{% else %}—{% endif %} ft
+              {% else %}
+              _Noch kein abgeschlossener Überflug._
+              {% endif %}
+              
+              **Letzter Alarm**
+              {% if states('sensor.overflight_monitor_last_alert') not in ['unknown','unavailable','','none'] %}
+              - Zeit: {{ state_attr('sensor.overflight_monitor_last_alert','time') | default('--:--') }}
+              - Trace: {{ state_attr('sensor.overflight_monitor_last_alert','trace') }}
+              - Regeln: {{ state_attr('sensor.overflight_monitor_last_alert','rules') | join(', ') }}
+              {% else %}
+              _Noch kein Alarm._
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Aktive Überflüge
+            heading_style: title
+            icon: "mdi:airplane-takeoff"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_active
+            content: |-
+              {% set traces = state_attr('sensor.overflight_monitor_active','active_traces') %}
+              {% if traces and traces|length > 0 %}
+              {% for t in traces %}
+              - {{ t }}
+              {% endfor %}
+              {% else %}
+              _Keine aktiven Überflüge im Radius._
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: E-Mail-Protokoll
+            heading_style: title
+            icon: "mdi:email-search"
+          -
+            type: markdown
+            content: "Öffnet die letzten Einträge aus `emails.log` (nicht dauerhaft auf der Live-Seite)."
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: button
+            name: Protokoll öffnen
+            icon: "mdi:file-document-outline"
+            show_name: true
+            show_icon: true
+            tap_action:
+              action: navigate
+              navigation_path: /poing-air/email-log
+            grid_options:
+              columns: 6
+              rows: 2
+          -
+            type: tile
+            entity: sensor.overflight_monitor_email_log
+            name: Log-Zeilen
+            icon: "mdi:email-search"
+            tap_action:
+              action: navigate
+              navigation_path: /poing-air/email-log
+            grid_options:
+              columns: 6
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Korridor – Details
+            heading_style: title
+            icon: "mdi:airplane-marker"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_corridor
+            content: |-
+              **Zeitraum:** {{ state_attr('sensor.overflight_monitor_corridor','period') }}
+              
+              **Schwellen:** {{ state_attr('sensor.overflight_monitor_corridor','thresholds_line') }}
+              
+              | Kennzahl | Wert |
+              |---|---:|
+              | In Flughöhe gesamt | {{ state_attr('sensor.overflight_monitor_corridor','airborne_total') | default(0, true) }} |
+              | Im niedrigen Korridor | {{ states('sensor.overflight_monitor_corridor') }} |
+              | davon MUC-Bezug | {{ state_attr('sensor.overflight_monitor_corridor','muc_total') | default(0, true) }} |
+              | Laut | {{ state_attr('sensor.overflight_monitor_corridor','loud_total') | default(0, true) }} |
+              | Hörbar | {{ state_attr('sensor.overflight_monitor_corridor','audible_total') | default(0, true) }} |
+              
+              **Höhenbänder**
+              {% set bands = state_attr('sensor.overflight_monitor_corridor','altitude_bands') %}
+              {% if bands %}{% for b in bands %}
+              - {{ b | replace('>', '&gt;') }}
+              {% endfor %}{% else %}_keine Daten_{% endif %}
+              
+              **Richtung**
+              {% set sectors = state_attr('sensor.overflight_monitor_corridor','sectors') %}
+              {% if sectors %}{% for s in sectors %}
+              - {{ s }}
+              {% endfor %}{% else %}_keine Daten_{% endif %}
+              
+              **Alert-Regeln**
+              {% set rules = state_attr('sensor.overflight_monitor_corridor','alert_rules') %}
+              {% if rules %}{% for r in rules %}
+              - {{ r }}
+              {% endfor %}{% else %}_keine Regeln_{% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        cards:
+          -
+            type: heading
+            heading: In Prüfung / Wartend
+            heading_style: title
+            icon: "mdi:timer-sand"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_active
+            content: |-
+              **Route wird geprüft**
+              {% set c = state_attr('sensor.overflight_monitor_active','candidate_traces') %}
+              {% if c and c|length > 0 %}{% for t in c %}
+              - {{ t }}
+              {% endfor %}{% else %}_Nichts in Prüfung._{% endif %}
+              
+              **Warten auf OpenSky**
+              {% set p = state_attr('sensor.overflight_monitor_active','pending_traces') %}
+              {% if p and p|length > 0 %}{% for t in p %}
+              - {{ t }}
+              {% endfor %}{% else %}_Keine offenen OpenSky-Nachfragen._{% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        cards:
+          -
+            type: heading
+            heading: Letzte 5 geloggt
+            heading_style: title
+            icon: "mdi:history"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_active
+              - sensor.overflight_monitor_completed
+            content: |-
+              {% set r = state_attr('sensor.overflight_monitor_active','recent_traces') or state_attr('sensor.overflight_monitor_completed','recent_traces') %}
+              {% if r and r|length > 0 %}{% for t in r %}
+              - {{ t }}
+              {% endfor %}{% else %}_Noch keine abgeschlossenen Überflüge._{% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Trend
+            heading_style: title
+            icon: "mdi:chart-timeline-variant"
+            tap_action:
+              action: more-info
+              entity: sensor.overflight_monitor_trend
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_trend
+            content: |-
+              | Zeitraum | Korridor | Laut | Geloggt |
+              |---|---:|---:|---:|
+              | 7 Tage | {{ state_attr('sensor.overflight_monitor_trend','sum_7_corridor') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_7_loud') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_7_completed') }} |
+              | 30 Tage | {{ state_attr('sensor.overflight_monitor_trend','sum_30_corridor') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_30_loud') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_30_completed') }} |
+              
+              _Für Tagesdetails: Überschrift tippen._
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Betrieb
+            heading_style: title
+            icon: "mdi:radar"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_last_run
+              - sensor.overflight_monitor_active
+              - sensor.overflight_monitor_completed
+              - sensor.overflight_monitor_version
+            content: |-
+              {% set last = states('sensor.overflight_monitor_last_run') %}
+              {% set age = 'unbekannt' %}
+              {% if last not in ['unknown', 'unavailable', 'none', ''] %}
+                {% set age_s = (as_timestamp(now()) - as_timestamp(last)) | int %}
+                {% if age_s < 60 %}{% set age = age_s ~ ' s' %}
+                {% elif age_s < 3600 %}{% set age = (age_s / 60) | int ~ ' min' %}
+                {% else %}{% set age = (age_s / 3600) | int ~ ' h' %}{% endif %}
+              {% endif %}
+              {% set interval = state_attr('sensor.overflight_monitor_last_run', 'poll_interval_seconds') | default(15, true) %}
+              {% set stale = last not in ['unknown','unavailable','none',''] and (as_timestamp(now()) - as_timestamp(last)) > (interval | int * 3) %}
+              {% if last in ['unknown', 'unavailable', 'none', ''] %}
+              **Status:** AppDaemon/Poll nicht verfügbar
+              {% elif stale %}
+              **Status:** Poll veraltet (Alter {{ age }}, Intervall {{ interval }} s)
+              {% else %}
+              **Status:** Betrieb ok · letzter Poll vor {{ age }}
+              {% endif %}
+              
+              | Kennzahl | Wert |
+              |---|---|
+              | Letzter Poll | {{ last }} |
+              | Poll-Alter | {{ age }} |
+              | Aktiv | {{ states('sensor.overflight_monitor_active') }} |
+              | Geloggt heute | {{ states('sensor.overflight_monitor_completed') }} |
+              | In Prüfung | {{ state_attr('sensor.overflight_monitor_active', 'candidates') | default(0, true) }} |
+              | Wartend (OpenSky) | {{ state_attr('sensor.overflight_monitor_active', 'pending') | default(0, true) }} |
+              | Statuszeile | {{ state_attr('sensor.overflight_monitor_active', 'status_line') | default('—', true) }} |
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: tile
+            entity: sensor.overflight_monitor_active
+            name: Aktiv
+            icon: "mdi:airplane"
+            color: blue
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 3
+          -
+            type: tile
+            entity: sensor.overflight_monitor_completed
+            name: Geloggt heute
+            icon: "mdi:clipboard-text-clock"
+            color: green
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 3
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_active
+            content: |-
+              **Prüfung:** {{ state_attr('sensor.overflight_monitor_active', 'candidates') | default(0, true) }}
+              <br>**Wartend:** {{ state_attr('sensor.overflight_monitor_active', 'pending') | default(0, true) }}
+            grid_options:
+              columns: 3
+              rows: 1
+          -
+            type: tile
+            entity: sensor.overflight_monitor_last_run
+            name: Letzter Poll
+            icon: "mdi:clock-check-outline"
+            color: grey
+            tap_action:
+              action: more-info
+            state_content:
+              - state
+            grid_options:
+              columns: 3
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Diagnose
+            heading_style: title
+            icon: "mdi:stethoscope"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_version
+              - sensor.overflight_monitor_last_run
+              - sensor.overflight_monitor_active
+            content: |-
+              {% set adsb = state_attr('sensor.overflight_monitor_last_run', 'adsb_status') %}
+              {% set adsb_err = state_attr('sensor.overflight_monitor_last_run', 'adsb_error_code') %}
+              {% set sqlite_cfg = state_attr('sensor.overflight_monitor_last_run', 'long_term_storage_enabled') %}
+              {% set sqlite_active = state_attr('sensor.overflight_monitor_last_run', 'long_term_storage_active') %}
+              
+              | Diagnose | Wert |
+              |---|---|
+              | Release / Version | {{ states('sensor.overflight_monitor_version') }} |
+              | ADS-B Status | {{ adsb | default('noch nicht verfügbar', true) }} |
+              | ADS-B Fehler | {{ adsb_err | default('—', true) }} |
+              | ADS-B Flugzeuge | {{ state_attr('sensor.overflight_monitor_last_run', 'adsb_aircraft_count') | default('—', true) }} |
+              | Archiv-Einträge | {{ state_attr('sensor.overflight_monitor_last_run', 'archive_count') | default(state_attr('sensor.overflight_monitor_active', 'archive_count') | default('unbekannt', true), true) }} |
+              | SQLite konfiguriert | {{ sqlite_cfg | default('unbekannt', true) }} |
+              | SQLite aktiv | {{ sqlite_active | default('unbekannt', true) }} |
+              
+              _ADS-B-/SQLite-Felder erscheinen nach dem nächsten Poll des neuen AppDaemon-Releases._
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: tile
+            entity: sensor.overflight_monitor_version
+            name: Version
+            icon: "mdi:tag"
+            color: teal
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+          -
+            type: tile
+            entity: sensor.overflight_monitor_email_guard
+            name: Guard
+            icon: "mdi:email-lock"
+            color: red
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+      -
+        type: grid
+        cards:
+          -
+            type: heading
+            heading: Verlauf (24h)
+            heading_style: title
+            icon: "mdi:chart-line"
+          -
+            type: history-graph
+            title: Aktiv
+            hours_to_show: 24
+            entities:
+              -
+                entity: sensor.overflight_monitor_active
+                name: Aktiv
+                color: "#1e88e5"
+            grid_options:
+              columns: full
+              rows: 5
+          -
+            type: history-graph
+            title: Geloggt / Korridor
+            hours_to_show: 24
+            entities:
+              -
+                entity: sensor.overflight_monitor_completed
+                name: Geloggt
+                color: "#43a047"
+              -
+                entity: sensor.overflight_monitor_corridor
+                name: Korridor heute
+                color: "#fb8c00"
+            grid_options:
+              columns: full
+              rows: 6
+          -
+            type: history-graph
+            title: Trend 7d
+            hours_to_show: 24
+            entities:
+              -
+                entity: sensor.overflight_monitor_trend
+                name: Korridor 7d
+                color: "#8e24aa"
+            grid_options:
+              columns: full
+              rows: 5
+  -
+    title: E-Mail-Protokoll
+    path: email-log
+    type: sections
+    max_columns: 1
+    subview: true
+    back_path: /poing-air/live
+    sections:
+      -
+        type: grid
+        cards:
+          -
+            type: heading
+            heading: E-Mail-Protokoll
+            heading_style: title
+            icon: "mdi:email-search"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_email_log
+            content: |-
+              Letzte {{ state_attr('sensor.overflight_monitor_email_log', 'shown') | default(0) }} von {{ states('sensor.overflight_monitor_email_log') }} Zeilen
+              · aktualisiert {{ state_attr('sensor.overflight_monitor_email_log', 'updated_at') | default('—', true) }}
+              
+              ```
+              {{ state_attr('sensor.overflight_monitor_email_log', 'text') }}
+              ```
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: button
+            name: Zurück zur Live-Ansicht
+            icon: "mdi:arrow-left"
+            tap_action:
+              action: navigate
+              navigation_path: /poing-air/live
+            grid_options:
+              columns: 6
+              rows: 1
