@@ -155,6 +155,25 @@ views:
             grid_options:
               columns: 12
               rows: 2
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_last_feedback
+            content: |-
+              **Letztes Feedback**
+              {% set fb = states('sensor.overflight_monitor_last_feedback') %}
+              {% if fb in ['unknown','unavailable','','none'] %}
+              _Noch kein Feedback._
+              {% else %}
+              - Status: **{{ fb }}**
+              - Rufzeichen: **{{ state_attr('sensor.overflight_monitor_last_feedback','callsign') | default('—', true) }}**
+              - Zeit: {{ state_attr('sensor.overflight_monitor_last_feedback','at') | default('—', true) }}
+              - Quelle: {{ state_attr('sensor.overflight_monitor_last_feedback','source') | default('—', true) }}
+              - Anzahl: {{ state_attr('sensor.overflight_monitor_last_feedback','count') | default('—', true) }}
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
       -
         type: grid
         column_span: 2

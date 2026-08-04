@@ -91,6 +91,7 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260804.09` | Dashboard zeigt `last_feedback`; Findings synchronisiert; `.cursor/` nur lokal (gitignored). |
 | `260804.08` | Persönliche Spuren aus trackbaren Dateien; `apps.yaml`/`secrets`/Site gitignored; Examples + `test_no_pii`; Default-Notify anonym. |
 | `260804.07` | Doku auf Live-Stand (Status/Anforderungen/Technik/E-Mail-Texte); Quote-Uhr + Heuristik dokumentiert; Legacy-Altitude: Misconfig-Clamp, Float-/Probability-Tests; Findings Paket C + P2/P3 geschlossen. |
 | `260804.06` | Code-Audit: Tests für Deliver-Fail, Release-ID-Validierung, `slots=[]`+`never`; Disposition greift vor `slots_disabled`; Findings bereinigt (offen: SQLite-Host, Miss-Toleranz, Enrichment, …). |

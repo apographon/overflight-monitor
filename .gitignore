@@ -32,7 +32,8 @@ home-assistant_v2.db
 home-assistant_v2.db-wal
 home-assistant_v2.db-shm
 
-# Editor / OS
+# Editor / OS / Cursor (local agent rules stay on the machine)
+.cursor/
 .DS_Store
 *.swp
 .idea/

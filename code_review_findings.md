@@ -1,17 +1,16 @@
 # Code-Review-Findings
 
-Stand: 2026-08-04 (`260804.08` PII-Schutz: gitignore + `test_no_pii`;
+Stand: 2026-08-04 (`260804.09` Dashboard `last_feedback` sichtbar; Findings
+synchronisiert; `.cursor/` lokal/gitignored;
+`260804.08` PII-Schutz: gitignore + `test_no_pii`;
 `260804.07` Doku + Legacy-Altitude-Guards;
 `260804.06` Audit; `260804.05` Root-`apps/` entfernt). Zuvor: 2026-07-31
 (Altitude-Policy-Review); Basis-Review 2026-07-28.
 Review-Typ: vollständiges erneutes statisches Review des aktuellen Workspace,
 inklusive der seit dem ersten Review vorgenommenen Änderungen; plus gezieltes
 Defect-Review von `email.altitude_policy` (2026-07-31).  
-Früherer GitHub-Vergleich: `apographon/overflight-monitor`, `main`,
-Commit `ba424d88ef9711f841ada2f1f98c76e190ca60bb`  
-Aktuelle Einschränkung: Im Workspace ist kein `.git`-Verzeichnis vorhanden.
-Der aktuelle Änderungsstand kann deshalb keinem Commit revisionssicher
-zugeordnet werden.
+Git: Workspace = Clone/Worktree von `apographon/overflight-monitor`, Branch
+`main` (Stand `260804.09`). `.cursor/` bleibt lokal und ist nicht versioniert.
 
 ## Audit 260804.06–07 — Findings & Tests
 
@@ -74,12 +73,9 @@ Geprüft wurden:
 
 Seit dem initialen Review wurden lokal abgesicherte Codeänderungen am Installer,
 E-Mail-Guard, ADS-B-Fehlerpfad, Radius und an der Archiv-Schreibtechnik
-umgesetzt. Es wurde nichts deployed und kein Home Assistant aufgerufen.
-
-Die Bereinigung hat Doku-Dubletten und den permanenten Git-Clone entfernt. Das
-ist gegenüber dem vorigen Stand besser. Die lokalen Codekopien wurden wieder
-angeglichen; weiterhin weicht der als primär bezeichnete lokale Code deutlich
-vom GitHub-Stand ab.
+umgesetzt. Der Workspace ist an `apographon/overflight-monitor` (`main`)
+angebunden; Root-`apps/`-Mirror entfällt seit `260804.05` (einzige Quelle:
+`appdaemon/`).
 
 ## Aktuelle Release-Entscheidung
 
@@ -210,11 +206,28 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
 ### P2 – Das Dashboard blendet den bereits implementierten Feedback-Status aus
 
 - [x] **Die Dashboard-Karte für Störung/Feedback wieder an den echten Statussensor anbinden.**
-  - **Erledigt 29.07.2026:** `dashboard/poing-air.yaml` zeigt
-    `sensor.overflight_monitor_last_feedback`, Button „Hat gestört“ mit
-    `input_button.press` und Bestätigung; Sperrhinweis „noch nicht freigegeben“
-    entfernt. Guard-Text stellt klar: Feedback unabhängig von Mail-Sperre.
+  - **Erledigt 29.07.2026:** `dashboard/poing-air.yaml` zeigt den Button
+    `input_button.overflight_monitor_hat_gestort` aktiv mit
+    `input_button.press` und Bestätigung; der alte Sperrhinweis wurde
+    entfernt.
+  - **Erledigt 04.08.2026 (`260804.09`):** Markdown-Karte zeigt
+    `sensor.overflight_monitor_last_feedback` (Status, Rufzeichen, Zeit,
+    Quelle, Anzahl) direkt unter dem Melde-Button.
   - **Tests:** `tests/test_dashboard_feedback.py`.
+
+### P2 – Review-Dokumentation ist nicht vollständig auf den aktuellen Code synchronisiert
+
+- [x] **Stale Aussagen in `code_review_findings.md` auf den aktuellen Stand bringen.**
+  - **Erledigt 04.08.2026 (`260804.09`):** Header/Scope auf Git-Repo
+    `apographon/overflight-monitor` aktualisiert; veraltete Behauptungen zu
+    fehlendem `.git`, fehlendem `last_feedback` und Root-`apps/`-Mirror als
+    aktuelle Arbeitsbasis korrigiert bzw. historisch markiert.
+
+### P3 – `.cursor/` ist im Repo noch getrackt, obwohl es lokal bleiben soll
+
+- [x] **Cursor-Regeln aus dem Git-Tree entfernen.**
+  - **Erledigt 04.08.2026 (`260804.09`):** `.cursor/` in `.gitignore`; Dateien
+    aus dem Index entfernt (bleiben lokal auf der Maschine).
 
 ### P1 – Installer-Aktivierung schlägt auf dem aktuellen HA-Volume beim Tempfile-Schritt fehl
 
@@ -377,20 +390,42 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
 
 - [ ] **Vor externer Freigabe SMTP-/Notify-Vertrag technisch festlegen und
   verifizieren.**
-  - **Evidenz:** Der Wrapper erlaubt jeden String der Form `domain.service` und
-    übergibt `target`. Er vereinigt `to` und `bcc` zu derselben Target-Liste;
-    echte BCC-Semantik wird nicht übertragen. Tests verwenden nur einen Mock,
-    keinen realen Home-Assistant-Servicevertrag.
-  - **Auswirkung:** Ein anderer Notify-Provider kann `target` anders
-    interpretieren oder ablehnen. Bei späterer externer Freigabe könnten
-    Empfänger fehlen oder gegenseitig sichtbar werden.
-  - **Umsetzung:** Für Mail einen ausdrücklich unterstützten HA-SMTP-Notifier
-    beziehungsweise getrennte Notify-Entities festlegen. BCC entweder korrekt
-    unterstützen oder aus dem Datenmodell entfernen. External-Schalter bis
-    zum Integrationstest `off` lassen.
-  - **Abnahme:** Staging-Test belegt anhand des tatsächlichen Serviceaufrufs und
-    empfangener Header, dass Dry-Run nur intern zustellt und externe Empfänger
-    nicht offengelegt werden.
+  - **Evidenz:** Der Wrapper baut die Empfängerliste dynamisch und ruft
+    `notify/send_message` bzw. `notify.overflight_monitor_external` an. Er
+    übergibt `target`, aber der Code belegt nicht, dass der tatsächliche
+    HA-Notify-Service diese Ziel- und BCC-Semantik genauso interpretiert.
+    Die Tests mocken nur den Aufruf; sie belegen keinen realen
+    Mailserver-/Notify-Vertrag.
+  - **Problem:** Ohne verifizierten Vertrag ist nicht sicher, ob externe
+    Empfänger exakt so ankommen wie gebaut, und ob BCC als echte, nicht
+    sichtbare Kopie behandelt wird.
+  - **Cursor-Auftrag:** Entscheide explizit zwischen einem verifizierten
+    HA-SMTP-Notify-Vertrag mit dokumentierter Ziel-/Header-Semantik oder einer
+    Entkopplung von BCC aus dem Datenmodell, falls HA-Notify kein echtes BCC
+    garantiert.
+  - **Abnahme:** Staging-Test mit echtem Serviceaufruf und empfangenen Headern
+    belegt, dass Dry-Run nur intern zustellt und externe Empfänger weder
+    verloren gehen noch gegenseitig sichtbar werden.
+
+### P2 – Versendete Mails landen nicht im Sent-Ordner
+
+- [ ] **Nach erfolgreichem Versand einen expliziten Mailbox-Append für Sent Items ergänzen.**
+  - **Evidenz:** Der produktive Versandpfad in
+    [overflight_monitor.py](appdaemon/apps/overflight_monitor/overflight_monitor.py)
+    endet nach `notify/send_message` bzw. `notify.overflight_monitor_external`.
+    Danach werden nur `emails.log` und eine interne Protokollkopie geschrieben.
+    Im aktuellen Code gibt es keinen IMAP-Client, keinen Mailbox-Append und
+    keinen zweiten Schreibschritt in einen Gesendet-Ordner.
+  - **Problem:** Zugestellt ist nicht gleich serverseitig archiviert. Wenn der
+    Mailserver den Gesendet-Ordner nicht selbst pflegt, bleibt er leer, obwohl
+    die Mail angekommen ist.
+  - **Cursor-Auftrag:** Ergänze nach erfolgreicher Zustellannahme einen
+    expliziten Mailbox-Schritt für `Sent Items` oder `Gesendet`, z. B. per IMAP
+    `APPEND` auf den konfigurierten Ordner oder über eine bewusst unterstützte
+    Mailbox-/SMTP-Erweiterung.
+  - **Abnahme:** Eine Testmail erscheint beim Empfänger und zusätzlich
+    serverseitig im Gesendet-Ordner; die interne Protokollkopie ersetzt diesen
+    Schritt nicht.
 
 ### P2 – Referenzflughafen-Heuristik ist trotz generischer Config ortsspezifisch
 
@@ -1821,13 +1856,12 @@ revertierbar sein. Ein Rollback darf niemals private Config oder Laufzeitdaten
 - Der Installer besitzt Vorprüfung, Check, Dry-Run, Staging, Rollback und
   Release-Metadaten.
 - Der E-Mail-Kill-Switch arbeitet fail-closed und ist als Health-Sensor sichtbar.
-- Die lokale Regressionstests decken Mail-Policy, ADS-B-Semantik,
+- Die lokalen Regressionstests decken Mail-Policy, ADS-B-Semantik,
   JSON-/SQLite-Archivpersistenz und Installer ab.
-- `appdaemon/` und `apps/` sind bei Wrapper und Engine wieder synchronisiert.
+- Einzige Code-Quelle: `appdaemon/` (Root-`apps/`-Mirror entfernt `260804.05`).
 - Permanente Doku-Dubletten unter `docs/` und `git-docs/` wurden entfernt.
-- Der zusätzliche lokale Ordner `overflight-monitor-source/` wurde entfernt.
-- Root-Doku benennt nun `appdaemon/` als Primärpfad und `apps/` als Live-Mirror.
-- `.gitignore` schützt sensible Configs, Daten, Diagnosen und Python-Caches.
+- GitHub: `apographon/overflight-monitor`; `.cursor/` lokal/gitignored;
+  persönliche Site-Dateien gitignored + `test_no_pii`.
 - Diese Datei ist die einzige verbindliche Aufgabenliste; operative
   Deployment-Schritte stehen ausschließlich in `installation-appdaemon.md`.
 
@@ -1838,7 +1872,8 @@ revertierbar sein. Ein Rollback darf niemals private Config oder Laufzeitdaten
    installieren und beobachten.
 2. Reale Snapshot-Pfade, Home-Assistant-Backup zur Synology und Restore
    nachweisen; erst danach SQLite separat im Parallelbetrieb aktivieren.
-3. Kanonischen Git-Worktree und Release-Commit herstellen.
+3. Git-Worktree ist `apographon/overflight-monitor` (`main`); Releases weiter
+   über `DEPLOYED_VERSION` / README-Tabelle.
 4. Vollständige YAML-Validierung des Installers beheben.
 5. Deployment-Evidenz auswerten und Feedback-/Dashboard-Istzustand erfassen.
 6. Config-Validierung als eigenständiges, datenmodellneutrales Paket umsetzen.
@@ -1908,17 +1943,16 @@ Evidenzstruktur stehen ausschließlich in `installation-appdaemon.md`.
     29.07.2026: keine `sensor.poingair_*`-Entities in HA vorhanden.
   - **Konkrete Abweichungen:**
     - ~~`sensor.poingair_email_log` / `sensor.poingair_last_feedback`~~
-      **erledigt 29.07.2026:** tote Dashboard-Referenzen entfernt. Kachel
-      „E-Mails heute“ → Mail-Status aus `email_guard`; E-Mail-Log-Sektion
-      erklärt Datei-Protokoll `data/emails.log`. Es gibt keinen Publisher
-      für einen HA-E-Mail-Log-Sensor (geplant:
-      `sensor.overflight_monitor_email_log`). `last_feedback` existiert nicht;
-      sichtbarer Alarm-Ersatz: `sensor.overflight_monitor_last_alert`.
-    - Die Feedback-Schaltfläche `input_button.poingair_hat_gestort` bleibt im
-      Dashboard absichtlich deaktiviert und unter der Legacy-Entity-ID
-      verdrahtet (`email_trigger_entity`), solange die dauerhafte
-      Feedbackpersistenz nicht end-to-end belegt ist. Umbenennung ist ein
-      separates Refactor (Consumers: Dashboard, `apps.yaml`, Default im Wrapper).
+      **erledigt 29.07.2026 / nachgezogen 04.08.2026:** tote `poingair_*`-
+      Dashboard-Referenzen entfernt. Kachel „E-Mails heute“ → Mail-Status aus
+      `email_guard`; E-Mail-Log-Sektion erklärt Datei-Protokoll
+      `data/emails.log` (kein HA-E-Mail-Log-Sensor). Feedback-Status:
+      `sensor.overflight_monitor_last_feedback` ist im Dashboard unter dem
+      Melde-Button sichtbar (`260804.09`). Alarmliste weiter über
+      `sensor.overflight_monitor_last_alert`.
+    - ~~Feedback-Schaltfläche unter Legacy-Entity~~ **erledigt:** kanonisch
+      `input_button.overflight_monitor_hat_gestort` (Dashboard, Example-`apps.yaml`,
+      Wrapper-Default); Guard-Test `tests/test_entity_naming.py`.
     - Release-ID, ADS-B-Providerstatus, Archivwrite-Status und SQLite-Zustand
       sind im Dashboard zwar als Diagnosebereich vorgesehen, aber live noch
       nicht vollständig durch die vorhandene Laufzeitevidenz abgesichert.

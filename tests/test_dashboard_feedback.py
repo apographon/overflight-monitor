@@ -28,6 +28,10 @@ class DashboardFeedbackCardTests(unittest.TestCase):
         self.assertIn("report_label", self.text)
         self.assertIn("nächster Poll", self.text)
 
+    def test_last_feedback_sensor_is_visible(self) -> None:
+        self.assertIn("sensor.overflight_monitor_last_feedback", self.text)
+        self.assertIn("Letztes Feedback", self.text)
+
     def test_feedback_not_blocked_by_mail_guard_copy(self) -> None:
         self.assertIn("Feedback bleibt möglich", self.text)
         self.assertNotIn("Mail- und Feedbackaktionen bleiben gesperrt", self.text)
