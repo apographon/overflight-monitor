@@ -31,6 +31,17 @@ class DashboardFeedbackCardTests(unittest.TestCase):
     def test_last_feedback_sensor_is_visible(self) -> None:
         self.assertIn("sensor.overflight_monitor_last_feedback", self.text)
         self.assertIn("Letztes Feedback", self.text)
+        # Card must render key attributes, not only reference the entity id.
+        self.assertIn("state_attr('sensor.overflight_monitor_last_feedback','callsign')", self.text)
+        self.assertIn("state_attr('sensor.overflight_monitor_last_feedback','at')", self.text)
+        self.assertIn("state_attr('sensor.overflight_monitor_last_feedback','source')", self.text)
+        self.assertIn("state_attr('sensor.overflight_monitor_last_feedback','count')", self.text)
+        self.assertIn("Noch kein Feedback", self.text)
+        # Feedback status sits with the alarm action, not buried elsewhere only.
+        button_pos = self.text.find("input_button.overflight_monitor_hat_gestort")
+        feedback_pos = self.text.find("**Letztes Feedback**")
+        self.assertGreater(button_pos, 0)
+        self.assertGreater(feedback_pos, button_pos)
 
     def test_feedback_not_blocked_by_mail_guard_copy(self) -> None:
         self.assertIn("Feedback bleibt möglich", self.text)

@@ -1,6 +1,7 @@
 # Code-Review-Findings
 
-Stand: 2026-08-04 (`260804.09` Dashboard `last_feedback` sichtbar; Findings
+Stand: 2026-08-04 (`260804.10` Tests für Dashboard-Feedback + Repo-Hygiene;
+`260804.09` Dashboard `last_feedback` sichtbar; Findings
 synchronisiert; `.cursor/` lokal/gitignored;
 `260804.08` PII-Schutz: gitignore + `test_no_pii`;
 `260804.07` Doku + Legacy-Altitude-Guards;
@@ -213,21 +214,24 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
   - **Erledigt 04.08.2026 (`260804.09`):** Markdown-Karte zeigt
     `sensor.overflight_monitor_last_feedback` (Status, Rufzeichen, Zeit,
     Quelle, Anzahl) direkt unter dem Melde-Button.
-  - **Tests:** `tests/test_dashboard_feedback.py`.
-
-### P2 – Review-Dokumentation ist nicht vollständig auf den aktuellen Code synchronisiert
+  - **Tests:** `tests/test_dashboard_feedback.py`,
+    `tests/test_repo_hygiene.py`.
 
 - [x] **Stale Aussagen in `code_review_findings.md` auf den aktuellen Stand bringen.**
   - **Erledigt 04.08.2026 (`260804.09`):** Header/Scope auf Git-Repo
     `apographon/overflight-monitor` aktualisiert; veraltete Behauptungen zu
     fehlendem `.git`, fehlendem `last_feedback` und Root-`apps/`-Mirror als
     aktuelle Arbeitsbasis korrigiert bzw. historisch markiert.
+  - **Tests:** `tests/test_repo_hygiene.py`
+    (`test_findings_header_matches_current_git_workspace`).
 
 ### P3 – `.cursor/` ist im Repo noch getrackt, obwohl es lokal bleiben soll
 
 - [x] **Cursor-Regeln aus dem Git-Tree entfernen.**
   - **Erledigt 04.08.2026 (`260804.09`):** `.cursor/` in `.gitignore`; Dateien
     aus dem Index entfernt (bleiben lokal auf der Maschine).
+  - **Tests:** `tests/test_repo_hygiene.py`
+    (`test_gitignore_excludes_cursor_dir`, `test_cursor_rules_are_not_tracked`).
 
 ### P1 – Installer-Aktivierung schlägt auf dem aktuellen HA-Volume beim Tempfile-Schritt fehl
 
