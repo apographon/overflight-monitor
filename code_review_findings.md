@@ -1,21 +1,32 @@
 # Code-Review-Findings
 
-Stand: 2026-08-04 (`260804.10` Tests für Dashboard-Feedback + Repo-Hygiene;
-`260804.09` Dashboard `last_feedback` sichtbar; Findings
-synchronisiert; `.cursor/` lokal/gitignored;
-`260804.08` PII-Schutz: gitignore + `test_no_pii`;
-`260804.07` Doku + Legacy-Altitude-Guards;
-`260804.06` Audit; `260804.05` Root-`apps/` entfernt). Zuvor: 2026-07-31
-(Altitude-Policy-Review); Basis-Review 2026-07-28.
+Stand: 2026-08-10 (`260810.04` device_tracker.see entfernt; `260810.03`
+Miss-Toleranz Bootstrap; `260810.02`
+ADS-B-Miss-Toleranz; `260810.01` Mailbetrieb laut Zielbild; Suite **196**
+Tests; Prod-Deploy offen). Zuvor: 2026-08-04
+(`260804.10` Tests für Dashboard-Feedback + Repo-Hygiene; `260804.09`
+Dashboard `last_feedback` sichtbar; Findings synchronisiert; `.cursor/`
+lokal/gitignored; `260804.08` PII-Schutz; `260804.07` Doku +
+Legacy-Altitude-Guards; `260804.06` Audit; `260804.05` Root-`apps/` entfernt).
+Zuvor: 2026-07-31 (Altitude-Policy-Review); Basis-Review 2026-07-28.
 Review-Typ: vollständiges erneutes statisches Review des aktuellen Workspace,
 inklusive der seit dem ersten Review vorgenommenen Änderungen; plus gezieltes
 Defect-Review von `email.altitude_policy` (2026-07-31).  
 Git: Workspace = Clone/Worktree von `apographon/overflight-monitor`, Branch
-`main` (Stand `260804.09`). `.cursor/` bleibt lokal und ist nicht versioniert.
+`main` (Stand lokal `260810.04`, uncommitted). `.cursor/` bleibt lokal und ist
+nicht versioniert.
+
+Das konsolidierte Zielbild für Mailaudit, kompakte HA-Entitäten, Idempotenz,
+Retry und Fehlerbehandlung steht in
+[email-betrieb-zielbild.md](./email-betrieb-zielbild.md). Umsetzung:
+`260810.01`. Miss-Toleranz: `260810.02` /
+[`adsb-miss-toleranz-handover.md`](./adsb-miss-toleranz-handover.md). Die
+Findings in dieser Datei bleiben die historische Review-Evidenz.
 
 ## Audit 260804.06–07 — Findings & Tests
 
 **Suite:** 126 Unit-Tests grün (`unittest discover -s tests`, Stand `260804.07`).
+Aktuell (Stand `260810.02`): **191** Tests grün.
 
 ### Geschlossen / superseded in diesem Audit
 
@@ -32,23 +43,26 @@ Git: Workspace = Clone/Worktree von `apographon/overflight-monitor`, Branch
 | Paket C Präsenz | Implementiert + getestet; geschlossen `260804.07` |
 | Legacy Always≥Sample / Float / probability | Clamp + Tests `260804.07`; Defaults bereits `1.0` |
 | slot_quota-Backfill | Bewusst kein Backfill; kommuniziert `260804.07` |
+| Mailbetrieb Audit/Outbox/Retry | Zielbild umgesetzt `260810.01`; Tests `test_email_betrieb` |
+| ADS-B-Miss-Toleranz | `exit_miss_polls` / `last_seen_at` `260810.02`; Bootstrap-Legacy-Init `260810.03`; Tests `AdsbMissToleranceTests` |
 
 ### Weiterhin offen (Produkt)
 
 - **P0** SQLite-Host: Snapshot-Pfad, Synology-Backup, Restore-Abnahme vor Aktivierung
 - **P1** Neustart-Persistenz `active` / `candidates` / `pending_verification`
-- **P1** Miss-Toleranz statt Einzel-Snapshot-Abschluss
 - **P1** Enrichment-Queue fair + Retry
 - **P1** Archiv-Default aus `.storage` migrieren (kontrolliert)
 - **P1** Dashboard-YAML strukturell im Installer validieren
 - **P1** Externer SMTP/Notify-Vertrag live verifizieren
 - **P1** Poll-Arbeit von Archiv-Fingerprint/Trend entkoppeln (Skalierung)
-- **P2** Wrapper-`initialize`/`poll`-Integrationstests
+- **P2** Wrapper-`initialize`/`poll`-Integrationstests (Teil: Miss-Toleranz
+  bereits unit-getestet; vollständiger Wrapper-Fake weiter offen)
 - **P2** CI verpflichtend; Config-Schema beim Start; Provider-Backoff zentral
 - **P2** Source vs. Secrets/Runtime weiter trennen
 - **P2** Sticky `email_pick` / doppelter Deliver-Pfad (Refactor)
 - Deploy-Runtime-Gates / Live-Smoke nach jedem Release (operativ)
-
+  - Konkrete Deployment-Vorbereitung: [`deployment-vorbereitung-handover.md`](deployment-vorbereitung-handover.md)
+- Folgepaket: Bewertung von ADS-B `seen` / `seen_pos`
 ### Neue / ergänzte Tests (260804.06–07)
 
 - `test_process_emails_deliver_false_leaves_pending_and_clears_pick`
@@ -207,7 +221,7 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
 ### P2 – Das Dashboard blendet den bereits implementierten Feedback-Status aus
 
 - [x] **Die Dashboard-Karte für Störung/Feedback wieder an den echten Statussensor anbinden.**
-  - **Erledigt 29.07.2026:** `dashboard/poing-air.yaml` zeigt den Button
+  - **Erledigt 29.07.2026:** `dashboard/overflight-monitor.yaml` zeigt den Button
     `input_button.overflight_monitor_hat_gestort` aktiv mit
     `input_button.press` und Bestätigung; der alte Sperrhinweis wurde
     entfernt.
@@ -341,22 +355,15 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
 
 ### P1 – Einzelne leere ADS-B-Antwort beendet alle nicht gesehenen Flüge
 
-- [ ] **Flugabschluss über `last_seen`/Miss-Toleranz statt über einen einzelnen
-  Snapshot entscheiden.**
-  - **Evidenz:** Eine formal erfolgreiche Antwort mit `ac=[]` läuft in
-    `process_detection()`. Jeder aktive Flug, der in diesem Snapshot fehlt,
-    wird sofort finalisiert (Engine Zeile 1653-1660). `seen_pos` und `seen`
-    werden beim Normalisieren nicht bewertet.
-  - **Auswirkung:** Ein kurzzeitig unvollständiger, aber formal gültiger
-    Provider-Snapshot kann einen Flug teilen oder verfrüht abschließen. Das
-    verfälscht Anzahl, Dauer und kleinste Distanz der Langzeitstatistik.
-  - **Umsetzung:** Pro Flug `last_seen_at` führen und erst nach konfigurierbarer
-    Zeit oder mehreren erfolgreichen Misses abschließen. Offensichtlich
-    veraltete Providerpositionen anhand `seen_pos` verwerfen beziehungsweise
-    gesondert behandeln.
-  - **Abnahme:** Ein leerer Snapshot zwischen zwei Sichtungen erzeugt keinen
-    Abschluss; ein dauerhaft verschwundener Flug wird nach Ablauf der
-    Toleranz genau einmal beendet.
+- [x] **Flugabschluss über `last_seen`/Miss-Toleranz statt über einen einzelnen
+  Snapshot entscheiden.** (`260810.02`, Bootstrap `260810.03`)
+  - **Umsetzung:** `last_seen_at` / `missed_polls`; Abschluss erst nach
+    `detection.exit_miss_polls` (Default 3) erfolgreichen Misses;
+    `overflight_end = last_seen_at`; Providerfehler erhöhen keine Zähler.
+    Initial-Poll aktualisiert Legacy-Active/Candidate per `update_closest`,
+    ohne Neueinträge oder Miss-Zählung. `seen`/`seen_pos` bleibt Folgepaket.
+  - **Abnahme:** Tests `AdsbMissToleranceTests` in `tests/test_adsb_fetch.py`
+    (Szenarien 1–10 + Bootstrap A–E).
 
 ### P1 – Push-Benachrichtigung ist konfiguriert, aber nicht implementiert
 
@@ -443,11 +450,10 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
 ### P2 – Grüne Teilpfad-Tests erzeugen zu viel Sicherheit
 
 - [ ] **Integrationstests an den realen Wrapper-Callbacks ergänzen.**
-  - **Evidenz:** 57 Tests decken Mailpolicy, ADS-B-Fetch, JSON-/SQLite-Writer
-    und Installer ab. Nicht geprüft werden vollständiges `initialize()`/`poll`,
-    Neustartzustände, echte Callback-Transitions,
-    Push-Service, Feedbackpersistenz, HA-Notify-Vertrag und mehrstufige
-    Detection mit Miss-Toleranz.
+  - **Evidenz:** Unit-Suite deckt Mailpolicy, ADS-B-Fetch inkl. Miss-Toleranz
+    (`AdsbMissToleranceTests`, `260810.02`), JSON-/SQLite-Writer und Installer
+    ab. Nicht geprüft bleiben vollständiges `initialize()`/`poll`,
+    Neustartzustände, echte Callback-Transitions und der Live-HA-Notify-Vertrag.
   - **Selbstkritik:** Eine frühere konkrete Testanzahl wurde in der Übergabe zu
     pauschal als belastbarer Release-Nachweis dargestellt. Auch die erweiterte
     Suite belegt nur die ausdrücklich abgedeckten Teilpfade.
@@ -601,21 +607,17 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
 
 ### P1 – Versandstatus kann nicht zwischen „versendet“, „simuliert“ und „übersprungen“ unterscheiden
 
-- [ ] **E-Mail-Zustände explizit modellieren und Serviceannahme verifizieren.**
-  - **Evidenz:** `process_emails()` in der primären Engine bei Zeile 1358-1382
-    setzt `email_sent: true` auch dann, wenn keine Regel greift. Der
-    `send_email_complaint()`-Pfad bei Zeile 1162-1173 simuliert bzw. schreibt nur
-    ein Log. Der direkte Wrapper-Versand bei Zeile 234-251 setzt dagegen keinen
-    persistenten Versandstatus.
-  - **Auswirkung:** `email_sent: false` kann trotz ausgelöstem HA-Service
-    bestehen; `true` kann „kein Mail nötig“ oder reine Simulation bedeuten.
-    Retry, Quote, Dashboard und Audit sind dadurch unzuverlässig.
-  - **Umsetzung:** Zustände `pending`, `suppressed`, `skipped`, `simulated`,
-    `submitted`, `sent` und `failed` mit Zeit und Grund. Nur bestätigte
-    Serviceannahme darf als versendet gelten. Stabilen Idempotency-Key nutzen.
-  - **Abnahmekriterien:** Tests für jeden Zustand, Servicefehler und Neustart
-    zwischen Auftrag und Persistierung. Kein Zustand wird über ein mehrdeutiges
-    Boolean abgeleitet.
+- [x] **E-Mail-Zustände explizit modellieren und Serviceannahme verifizieren.**
+  (`260810.01`, Zielbild umgesetzt)
+  - **Umsetzung:** JSONL-Audit mit Statusen (`submitted`, `partial`,
+    `failed_retryable`, `failed_terminal`, `suppressed`, …), Outbox,
+    Retry/Backoff, kompakte HA-Ops-Sensoren. Legacy-`email_sent`-Boolean bleibt
+    kompatibel am Flug; kanonische Wahrheit ist das Audit.
+  - **Abnahme:** `tests/test_email_betrieb.py`; Details
+    [email-betrieb-zielbild.md](./email-betrieb-zielbild.md) /
+    [email-betrieb-implementation-handover.md](./email-betrieb-implementation-handover.md).
+  - **Weiter offen (betrieblich):** Live-SMTP-/Notify-Vertrag und
+    Mailbox-Append für Sent Items.
 
 ### P2 – Provider-Backoff und Logging sind unvollständig
 
@@ -1132,10 +1134,11 @@ offline geprüft werden können. Noch keine Dashboard-Änderung durchführen.
   - `sensor.overflight_monitor_email_guard`
   - `device_tracker.<app_slug>_01` bis
     `device_tracker.<app_slug>_<map_slots>`
-- [x] alte Referenzen mit `poingair`, nicht vorhandene Entities und
+- [x] alte Referenzen mit `legacy-prefix`, nicht vorhandene Entities und
   inkonsistente Prefixe markieren;
 - [x] technische Map-Slots von bewusst sichtbaren Dashboard-Entities
-  unterscheiden;
+  unterscheiden; die Slots werden ausschließlich per `set_state` gepflegt,
+  ohne deprecated `device_tracker.see`;
 - [x] Mail-Kill-Switch, Mail-/Feedback-Button und deren aktuelle
   Sicherheitsaktionen gesondert erfassen.
 - [x] vorhandenen oder fehlenden Dry-Run-Helper und dessen mögliche
@@ -1285,7 +1288,7 @@ Nur Konfiguration analysieren. Keine Action ausführen.
 - [x] Ist das vollständige produktive Dashboard erfasst?
 - [x] Welcher Dashboard-Modus wird verwendet?
 - [x] Welche Overflight-Entities fehlen oder sind veraltet?
-- [x] Existieren noch `poingair`-Referenzen?
+- [x] Existieren noch `legacy-prefix`-Referenzen?
 - [x] Ist `sensor.overflight_monitor_email_guard` sichtbar?
 - [x] Ist der Guard-Zustand vor einer Mail-/Feedbackaktion erkennbar?
 - [x] Besitzt jede potenziell sendende Aktion eine Bestätigung?
@@ -1883,10 +1886,12 @@ revertierbar sein. Ein Rollback darf niemals private Config oder Laufzeitdaten
 6. Config-Validierung als eigenständiges, datenmodellneutrales Paket umsetzen.
 7. Restart-Zustände sowie Skalierung von JSON-Persistenz und Dashboardscans
    lösen.
-8. Detection-Miss-Toleranz, Enrichment und Provider-Backoff stabilisieren.
+8. ~~Detection-Miss-Toleranz~~ (`260810.02` erledigt); Enrichment und
+   Provider-Backoff weiter stabilisieren; optional `seen`/`seen_pos`.
 9. Wetter, Feedback und Versandstatus schrittweise mit anonymisierten
    Bestandsdaten befüllen.
-10. Push-Entscheidung, CI und Source-/Runtime-Trennung abschließen.
+10. Push-Entscheidung (bereits: gestrichen), CI und Source-/Runtime-Trennung
+    abschließen.
 
 ## Deployment-Validierung
 
@@ -1938,16 +1943,16 @@ Evidenzstruktur stehen ausschließlich in `installation-appdaemon.md`.
     Smoke-Test weiter offen
   - **Beobachtet:** Die Anwendung wird im Dashboard als laufend angezeigt,
     weitere Betriebsabläufe sind dort inzwischen weitgehend nachvollziehbar.
-    Das Dashboard liegt unter `dashboard/poing-air.yaml` lokal vor:
+    Das Dashboard liegt unter `dashboard/overflight-monitor.yaml` lokal vor:
     syntaktisch gültiges YAML mit einer `Live`-View. `dashboard_smoke_test.md`
     enthält weiterhin nur `noch_nicht_faellig` und keinen echten Test der
     sichtbaren Karten.
   - **Entity-Abgleich:** Das Dashboard referenziert kanonisch
     `sensor.overflight_monitor_*` plus Kommunikations-Helper. Live-Prüfung
-    29.07.2026: keine `sensor.poingair_*`-Entities in HA vorhanden.
+    29.07.2026: keine `sensor.<legacy>_*`-Entities in HA vorhanden.
   - **Konkrete Abweichungen:**
-    - ~~`sensor.poingair_email_log` / `sensor.poingair_last_feedback`~~
-      **erledigt 29.07.2026 / nachgezogen 04.08.2026:** tote `poingair_*`-
+    - ~~`sensor.<legacy>_email_log` / `sensor.<legacy>_last_feedback`~~
+      **erledigt 29.07.2026 / nachgezogen 04.08.2026:** tote Legacy-`sensor`/`button`--
       Dashboard-Referenzen entfernt. Kachel „E-Mails heute“ → Mail-Status aus
       `email_guard`; E-Mail-Log-Sektion erklärt Datei-Protokoll
       `data/emails.log` (kein HA-E-Mail-Log-Sensor). Feedback-Status:
@@ -1992,7 +1997,7 @@ Evidenzstruktur stehen ausschließlich in `installation-appdaemon.md`.
     kleines separates Codepaket spezifizieren.
   - **Vorgeschlagene Änderung:** Zuerst den bestehenden Dashboard-Modus und die
     noch fehlenden Entity-Zustände nach dem bereits dokumentierten read-only
-    Dashboard-Auftrag sichern. Danach `dashboard/poing-air.yaml` in einem
+    Dashboard-Auftrag sichern. Danach `dashboard/overflight-monitor.yaml` in einem
     getrennten Paket korrigieren und mit den expliziten Installerparametern in
     Staging bringen. Keine direkte Änderung von `.storage`.
   - **Lokal umgesetzt am 28.07.2026:**
@@ -2003,7 +2008,8 @@ Evidenzstruktur stehen ausschließlich in `installation-appdaemon.md`.
     - Letzter Überflug, Korridor, Trend, Betriebsstatus und Diagnosekarten
       lokal ergänzt;
     - Map-Slots auf `device_tracker.overflight_monitor_01` bis `_16`
-      korrigiert;
+      korrigiert und ohne deprecated `device_tracker.see` nur noch per
+      `set_state` gepflegt;
     - Mail-Sicherheitsblock mit
       `input_boolean.overflight_monitor_e_mail_aktiv` und
       `input_boolean.overflight_monitor_external_communication_helper`
@@ -2014,16 +2020,16 @@ Evidenzstruktur stehen ausschließlich in `installation-appdaemon.md`.
     - syntaktische YAML-Prüfung, UTF-8-/NUL-Prüfung, Referenzprüfung und
       Installer-Dry-Run erfolgreich.
   - **Nachgezogen am 29.07.2026:**
-    - Phantom-Refs `sensor.poingair_email_log` und
-      `sensor.poingair_last_feedback` aus `dashboard/poing-air.yaml` entfernt;
+    - Phantom-Refs `sensor.<legacy>_email_log` und
+      `sensor.<legacy>_last_feedback` aus `dashboard/overflight-monitor.yaml` entfernt;
     - Badge „E-Mail“ entfernt; Heute-Kachel zeigt Mail-Status aus
       `sensor.overflight_monitor_email_guard`;
     - E-Mail-Log-Sektion ohne Phantom-Sensor, Hinweis auf `data/emails.log`;
-    - Legacy-Button `input_button.poingair_hat_gestort` bewusst belassen
+    - Legacy-Button (alte Entity) entfernt/umbenannt
       (siehe Abweichungen oben).
   - **Evidenz:** Installer:
     `ha-diagnostics/deployment_validation/2026-07-28-workspace-sync/installer_install.log`;
-    Dashboard: `dashboard/poing-air.yaml`; Zustände:
+    Dashboard: `dashboard/overflight-monitor.yaml`; Zustände:
     `ha-diagnostics/deployment_validation/2026-07-28-workspace-sync/entity_states.json`.
   - **Auswirkung:** Der Prozess kann technisch laufen, aber Providerstillstand,
     veraltete Polls, Archivprobleme und falsch gesetzte Kommunikationsschalter

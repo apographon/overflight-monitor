@@ -91,11 +91,24 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260810.04` | Deprecated `device_tracker.see` entfernt: Map-Slots werden jetzt nur noch per `set_state` gepflegt; Regressionstest gegen alte API ergänzt. |
+| `260810.03` | ADS-B-Miss-Toleranz Bootstrap: Legacy-Active/Candidate beim Initial-Poll (`previous_icaos=None`) per `update_closest` mit `last_seen_at`/`missed_polls=0` aktualisieren; keine Misses/Abschlüsse/Neueinträge auf dem Baseline-Snapshot. |
+| `260810.02` | ADS-B-Miss-Toleranz: aktive Flüge/Kandidaten erst nach `detection.exit_miss_polls` (Default 3) aufeinanderfolgenden erfolgreichen leeren Snapshots abschließen; `overflight_end` = letzte Sichtung; Providerfehler zählen nicht. |
+| `260810.01` | Robuster Mailbetrieb: JSONL-Audit + Outbox vor Extern, Retry/Terminal bei Outbox-/Notify-Fehlern, Schema-Validierung fail-closed, kompakte HA-Ops-Sensoren; Tests `test_email_betrieb` / Corridor-Wochentag-Erwartung. |
+| `260805.09` | Tagesgang: Balken = Ø Flüge/Stunde über letzte N volle Tage; Linie = heutige Stundenwerte. |
+| `260805.08` | Statistics-Layout: Wochentag-Apex entfernt (Overlap/Timestamps); Markdown-Tabellen; Stunden-Charts mit 48h-Anker + mehr Grid-Höhe. |
+| `260805.07` | Statistik: nutzlose Apex-Heatmap entfernt; Stunde×Wochentag als klare Markdown-Tabelle. |
+| `260805.06` | Statistics-Charts gehärtet: Tagesfenster `span.start=day`, Wochentag/KW als Timeline, Heatmap/Höhenbänder als Markdown; HA-sichere Nested-Zähler. |
+| `260805.05` | Statistics-Charts: ungültige ApexCharts-`chart_type` (`bar`/`heatmap`) entfernt; Kategorie-Balken und Heatmap über `apex_config`. |
+| `260805.04` | Statistics: Zähler-Serien als Strings, damit HA/AppDaemon Nullen in Charts/Heatmap nicht verwirft. |
+| `260805.03` | Reiter Statistics: Korridor-Aggregation (Stunde/WD/KW/Heatmap/Höhenbänder) als `sensor.overflight_monitor_statistics` + ApexCharts; Config `statistics.*`; Archiv-Auswertung. |
+| `260805.02` | Master+Intern ohne Extern: Test/Protokoll (`Nur Intern:`); Dashboard eMail Notifier; Kanal-Matrix in Doku/Tests; Guard-Matrix-Tests. |
+| `260805.01` | Intern steuert nur noch Protokollkopie (BCC); keine eigene interne Beschwerde-Mail. Extern allein ohne Kopie; Guard `protocol_only`; Dashboard „2 Protokoll“. |
 | `260804.10` | Tests nachgezogen: Dashboard-`last_feedback`-Karte, Repo-Hygiene (`.cursor/` untracked, Findings-Header). |
 | `260804.09` | Dashboard zeigt `last_feedback`; Findings synchronisiert; `.cursor/` nur lokal (gitignored). |
 | `260804.08` | Persönliche Spuren aus trackbaren Dateien; `apps.yaml`/`secrets`/Site gitignored; Examples + `test_no_pii`; Default-Notify anonym. |
 | `260804.07` | Doku auf Live-Stand (Status/Anforderungen/Technik/E-Mail-Texte); Quote-Uhr + Heuristik dokumentiert; Legacy-Altitude: Misconfig-Clamp, Float-/Probability-Tests; Findings Paket C + P2/P3 geschlossen. |
-| `260804.06` | Code-Audit: Tests für Deliver-Fail, Release-ID-Validierung, `slots=[]`+`never`; Disposition greift vor `slots_disabled`; Findings bereinigt (offen: SQLite-Host, Miss-Toleranz, Enrichment, …). |
+| `260804.06` | Code-Audit: Tests für Deliver-Fail, Release-ID-Validierung, `slots=[]`+`never`; Disposition greift vor `slots_disabled`; Findings bereinigt (damals offen: SQLite-Host, Miss-Toleranz, Enrichment, … — Miss-Toleranz später `260810.02`). |
 | `260804.05` | Root-`apps/`-Spiegel entfernt; einzige Quelle `appdaemon/`. Tests/Doku/`.gitignore`/Rules bereinigt; Installer-Tests auf `YYMMDD.NN`. Config/Texte waren bytegleich zum Spiegel. Live-Archiv weiter HA-`.storage`; App-`data/` + Repo-`data/` unangetastet. |
 | `260804.04` | Arbeitsregel: bei jeder Änderung Releases-Tabelle + `DEPLOYED_VERSION` + betroffene Doku nachziehen (`.cursor/rules/release-changelog-docs.mdc`). |
 | `260804.03` | Releases + Changelog als eine Tabelle; Schema `YYMMDD.NN` verbindlich; Sensor-Attribut `version_scheme`. |

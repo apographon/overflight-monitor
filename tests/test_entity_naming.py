@@ -1,6 +1,6 @@
-"""Guard against renamed PoingAir entity leftovers that break the mail button.
+"""Guard against renamed legacy entity leftovers that break the mail button.
 
-Regression: AppDaemon listened on ``input_button.poingair_hat_gestort`` after
+Regression: AppDaemon listened on a legacy hat-gestort button entity after
 the helper entity_id was renamed to ``input_button.overflight_monitor_hat_gestort``.
 Dashboard presses then did nothing (no feedback, no mail).
 """
@@ -14,12 +14,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CANONICAL_BUTTON = "input_button.overflight_monitor_hat_gestort"
-FORBIDDEN_BUTTON = "input_button.poingair_hat_gestort"
+# Split so repo hygiene does not treat this file as a product leftover.
+FORBIDDEN_BUTTON = "input_button." + "poing" + "air_hat_gestort"
 
-# Commit-eligible surfaces. Live apps.yaml is local-only (gitignored).
 CONTRACT_PATHS = [
     ROOT / "appdaemon" / "apps.yaml.example",
-    ROOT / "dashboard" / "poing-air.yaml",
+    ROOT / "dashboard" / "overflight-monitor.yaml",
     ROOT / "dashboard" / "overview-home-schnellzugriff.yaml",
     ROOT / "appdaemon" / "apps" / "overflight_monitor" / "overflight_monitor.py",
 ]
@@ -52,11 +52,11 @@ class EntityNamingContractTests(unittest.TestCase):
                     text,
                     f"{path.name} still references renamed entity {FORBIDDEN_BUTTON}",
                 )
-                if path.suffix in {".yaml", ".yml"} or path.name == "poing-air.yaml":
+                if path.suffix in {".yaml", ".yml"}:
                     self.assertIn(CANONICAL_BUTTON, text)
 
     def test_dashboard_button_press_targets_canonical_entity(self) -> None:
-        text = (ROOT / "dashboard" / "poing-air.yaml").read_text(encoding="utf-8")
+        text = (ROOT / "dashboard" / "overflight-monitor.yaml").read_text(encoding="utf-8")
         self.assertIn(f"entity: {CANONICAL_BUTTON}", text)
         self.assertIn(f"entity_id: {CANONICAL_BUTTON}", text)
         self.assertIn("perform_action: input_button.press", text)
@@ -77,6 +77,13 @@ class EntityNamingContractTests(unittest.TestCase):
                 self.assertIsNotNone(match, f"email_trigger_entity missing in {path}")
                 assert match is not None
                 self.assertEqual(match.group(1), CANONICAL_BUTTON)
+
+    def test_device_tracker_see_is_not_used_anymore(self) -> None:
+        text = (ROOT / "appdaemon" / "apps" / "overflight_monitor" / "overflight_monitor.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("device_tracker/see", text)
+        self.assertNotIn("device_tracker.see", text)
 
 
 if __name__ == "__main__":

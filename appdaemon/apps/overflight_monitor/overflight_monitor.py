@@ -12,13 +12,19 @@ Persistenz (Home Assistant):
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+import tempfile
 import time
 import traceback
 from pathlib import Path
 from typing import Any
 
 import hassapi as hass
+
+
+def json_dumps_stable(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _load_engine_module(engine_dir: Path) -> Any:
@@ -48,6 +54,22 @@ def _load_long_term_storage_module(engine_dir: Path) -> Any:
         raise ImportError(
             f"Long-term storage module konnte nicht geladen werden: {module_path}"
         )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_email_audit_module(engine_dir: Path) -> Any:
+    module_path = engine_dir / "email_audit.py"
+    if not module_path.is_file():
+        raise FileNotFoundError(f"Mail-Audit-Modul nicht gefunden: {module_path}")
+    spec = importlib.util.spec_from_file_location(
+        "overflight_monitor_email_audit",
+        module_path,
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Mail-Audit-Modul konnte nicht geladen werden: {module_path}")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -219,6 +241,8 @@ class OverflightMonitor(hass.Hass):
         # In-memory debounce for button double-fires before archive persists.
         self._manual_trigger_lock_flight_id: str | None = None
         self._manual_trigger_lock_until = None
+        self._published_states: dict[str, tuple[str, str]] = {}
+        self.email_audit = self._init_email_audit(engine_dir)
 
         completed = self._bootstrap_archive()
         self._archive_fingerprint = self.engine.archive_fingerprint(completed)
@@ -256,7 +280,8 @@ class OverflightMonitor(hass.Hass):
             self._ensure_map_slots()
             self._publish_deployed_version()
             self._publish_site_status()
-            self._publish_email_log()
+            self._run_email_preflight()
+            self._publish_email_ops()
             self._ensure_last_feedback()
             if self.email_trigger_entity:
                 self._register_email_trigger_listener()
@@ -342,24 +367,174 @@ class OverflightMonitor(hass.Hass):
         )
 
     def _publish_email_log(self) -> None:
-        """Publish the newest emails.log lines for the dashboard protocol view."""
-        snapshot = self.engine.read_email_log_tail(self.runner.email_log, limit=40)
-        last_line = snapshot["lines"][-1] if snapshot["lines"] else "empty"
-        self.set_state(
-            f"{self.entity_prefix}_email_log",
-            state=str(snapshot["count"]),
-            attributes={
-                "friendly_name": f"{self.display_name} E-Mail-Protokoll",
-                "icon": "mdi:email-search",
-                "unit_of_measurement": "Zeilen",
-                "shown": snapshot["shown"],
-                "lines": snapshot["lines"],
-                "text": snapshot["text"],
-                "path": snapshot["path"],
-                "last_line": last_line,
-                "updated_at": snapshot["updated_at"],
-            },
+        """Compat wrapper — compact mail ops projection (no raw log tails)."""
+        self._publish_email_ops()
+
+    def _init_email_audit(self, engine_dir: Path) -> Any:
+        """Create JSONL audit store and register legacy emails.log fingerprint."""
+        audit_mod = _load_email_audit_module(engine_dir)
+        paths = self.runner.config.get("paths") or {}
+        raw = paths.get("email_audit") or "data/email-audit"
+        audit_path = Path(str(raw))
+        if not audit_path.is_absolute():
+            audit_path = self.project_dir / audit_path
+        store = audit_mod.EmailAuditStore(audit_path)
+        try:
+            fingerprint = store.register_legacy_log(self.runner.email_log)
+            self.log(
+                "Mail-Audit: Legacy emails.log registriert "
+                f"(exists={fingerprint.get('exists')} "
+                f"bytes={fingerprint.get('size_bytes')} "
+                f"lines={fingerprint.get('line_count')} "
+                f"sha256={(fingerprint.get('sha256') or '-')[:12]})"
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Mail-Audit: Legacy-Registrierung fehlgeschlagen: {exc}", level="WARNING")
+            store.set_problem("audit_write_failed")
+        try:
+            store.scan_jsonl_integrity()
+            recovered = store.recover_on_start()
+            if recovered:
+                self.log(
+                    f"Mail-Audit: {len(recovered)} submitting→unknown nach Neustart",
+                    level="WARNING",
+                )
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Mail-Audit: Start-Recovery fehlgeschlagen: {exc}", level="WARNING")
+            try:
+                store.set_problem("audit_write_failed")
+            except Exception:  # noqa: BLE001
+                pass
+        self._email_audit_mod = audit_mod
+        return store
+
+    def _set_state_if_changed(
+        self,
+        entity_id: str,
+        state: str,
+        attributes: dict[str, Any] | None = None,
+    ) -> bool:
+        """Publish only when normalized state/attributes actually change."""
+        if not hasattr(self, "_published_states") or self._published_states is None:
+            self._published_states = {}
+        attrs = dict(attributes or {})
+        # Stable JSON for comparison; drop volatile keys that must never force updates.
+        attrs.pop("updated_at", None)
+        attrs.pop("checked_at", None)
+        fingerprint = json_dumps_stable({"state": str(state), "attributes": attrs})
+        previous = self._published_states.get(entity_id)
+        if previous == fingerprint:
+            return False
+        try:
+            self.set_state(entity_id, state=str(state), attributes=attrs)
+        except Exception:  # noqa: BLE001
+            # Unit tests may construct the app without a full Hass set_state.
+            return False
+        self._published_states[entity_id] = fingerprint
+        return True
+
+    def _publish_email_ops(self) -> None:
+        """Publish compact Guard / last result / pending / problem / email_log."""
+        try:
+            self._publish_email_guard()
+        except Exception:  # noqa: BLE001
+            pass
+        audit = getattr(self, "email_audit", None)
+        if audit is None:
+            return
+        try:
+            projection = audit.ha_projection()
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Mail-HA-Projektion fehlgeschlagen: {exc}", level="WARNING")
+            return
+
+        prefix = getattr(self, "entity_prefix", "sensor.overflight_monitor")
+        slug = getattr(self, "app_slug", None) or self._slug_from_entity_prefix(prefix)
+        display = getattr(self, "display_name", "Overflight Monitor")
+
+        log_proj = projection["email_log"]
+        log_attrs = dict(log_proj["attributes"])
+        log_attrs["friendly_name"] = f"{display} E-Mail-Protokoll"
+        self._set_state_if_changed(
+            f"{prefix}_email_log",
+            str(log_proj["state"]),
+            log_attrs,
         )
+
+        last = projection["last_result"]
+        last_attrs = dict(last["attributes"])
+        last_attrs["friendly_name"] = f"{display} E-Mail letzter Ausgang"
+        self._set_state_if_changed(
+            f"{prefix}_email_last_result",
+            str(last["state"]),
+            last_attrs,
+        )
+
+        pending = projection["pending"]
+        pending_attrs = dict(pending["attributes"])
+        pending_attrs["friendly_name"] = f"{display} E-Mail wartend"
+        self._set_state_if_changed(
+            f"{prefix}_email_pending",
+            str(pending["state"]),
+            pending_attrs,
+        )
+
+        problem = projection["problem"]
+        problem_attrs = dict(problem["attributes"])
+        problem_attrs["friendly_name"] = f"{display} E-Mail Problem"
+        problem_attrs["device_class"] = "problem"
+        self._set_state_if_changed(
+            f"binary_sensor.{slug}_email_problem",
+            str(problem["state"]),
+            problem_attrs,
+        )
+
+    def _run_email_preflight(self) -> None:
+        """Validate mail config/templates/audit writability without sending."""
+        issues: list[str] = []
+        email_cfg = self.runner.config.get("email") or {}
+        if email_cfg.get("enabled") is not True:
+            issues.append("email_disabled")
+        if not self.email_notify_service:
+            issues.append("internal_notify_missing")
+        if not self.email_external_notify_service:
+            issues.append("external_notify_missing")
+        try:
+            texts = self.engine.load_email_texts(self.runner.config)
+            if not texts:
+                issues.append("templates_missing")
+        except Exception:  # noqa: BLE001
+            # load_email_texts may not exist under that name — fall back.
+            try:
+                templates = self.engine._email_templates(self.runner.config)
+                if not templates:
+                    issues.append("templates_missing")
+            except Exception:  # noqa: BLE001
+                issues.append("templates_invalid")
+        audit = getattr(self, "email_audit", None)
+        if audit is None:
+            issues.append("audit_unavailable")
+        else:
+            try:
+                probe = audit.root / ".write_probe"
+                probe.write_text("ok\n", encoding="utf-8")
+                probe.unlink(missing_ok=True)
+            except OSError:
+                issues.append("audit_not_writable")
+                try:
+                    audit.set_problem("audit_write_failed")
+                except Exception:  # noqa: BLE001
+                    pass
+        if issues:
+            self.log(f"Mail-Preflight: {', '.join(issues)}", level="WARNING")
+            if audit is not None and "audit_not_writable" not in issues:
+                # Config issues are terminal for ops visibility, but do not block detection.
+                try:
+                    audit.set_problem(issues[0])
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            self.log("Mail-Preflight: ok")
 
     def _publish_email_guard(self) -> None:
         """Publish current mail-policy health without changing persisted data."""
@@ -401,7 +576,8 @@ class OverflightMonitor(hass.Hass):
             except Exception:  # noqa: BLE001
                 external_helper_state = "unavailable"
 
-        if decision.allowed and internal_decision.internal_allowed and external_decision.external_allowed:
+        # Extern = Behördenmail; Intern = BCC/Protokoll (auch allein als Test).
+        if decision.allowed and external_decision.external_allowed and internal_decision.internal_allowed:
             delivery_mode = "both"
         elif decision.allowed and external_decision.external_allowed:
             delivery_mode = "external"
@@ -410,36 +586,48 @@ class OverflightMonitor(hass.Hass):
         else:
             delivery_mode = "none"
 
-        self.set_state(
+        guard_state = (
+            "armed"
+            if decision.allowed
+            and (
+                external_decision.external_allowed
+                or internal_decision.internal_allowed
+            )
+            else "blocked"
+        )
+        guard_attrs = {
+            "friendly_name": f"{self.display_name} E-Mail-Schutz",
+            "icon": "mdi:email-lock",
+            "policy_code": decision.code,
+            "terminal": decision.terminal,
+            "kill_switch_entity": email_cfg.get("kill_switch_entity"),
+            "email_enabled": email_cfg.get("enabled") is True,
+            "notify_configured": bool(self.email_notify_service),
+            "internal_policy_code": internal_decision.code,
+            "internal_policy_detail": internal_decision.detail,
+            "internal_allowed": internal_decision.internal_allowed,
+            "internal_helper_entity": internal_entity or None,
+            "internal_helper_state": internal_helper_state,
+            "external_policy_code": external_decision.code,
+            "external_policy_detail": external_decision.detail,
+            "external_allowed": external_decision.external_allowed,
+            "external_helper_entity": external_entity or None,
+            "external_helper_state": external_helper_state,
+            "delivery_mode": delivery_mode,
+            "protocol_copy_enabled": bool(
+                decision.allowed and internal_decision.internal_allowed
+            ),
+            # Legacy attribute names for older dashboard cards.
+            "dry_run_helper_entity": internal_entity or None,
+            "dry_run_helper_state": internal_helper_state,
+            "dry_run_effective": internal_decision.internal_allowed,
+            "dry_run_detail": internal_decision.code,
+            "dry_run_config_enabled": False,
+        }
+        self._set_state_if_changed(
             f"{self.entity_prefix}_email_guard",
-            state="armed" if decision.allowed and delivery_mode != "none" else "blocked",
-            attributes={
-                "friendly_name": f"{self.display_name} E-Mail-Schutz",
-                "icon": "mdi:email-lock",
-                "policy_code": decision.code,
-                "terminal": decision.terminal,
-                "kill_switch_entity": email_cfg.get("kill_switch_entity"),
-                "email_enabled": email_cfg.get("enabled") is True,
-                "notify_configured": bool(self.email_notify_service),
-                "internal_policy_code": internal_decision.code,
-                "internal_policy_detail": internal_decision.detail,
-                "internal_allowed": internal_decision.internal_allowed,
-                "internal_helper_entity": internal_entity or None,
-                "internal_helper_state": internal_helper_state,
-                "external_policy_code": external_decision.code,
-                "external_policy_detail": external_decision.detail,
-                "external_allowed": external_decision.external_allowed,
-                "external_helper_entity": external_entity or None,
-                "external_helper_state": external_helper_state,
-                "delivery_mode": delivery_mode,
-                # Legacy attribute names for older dashboard cards.
-                "dry_run_helper_entity": internal_entity or None,
-                "dry_run_helper_state": internal_helper_state,
-                "dry_run_effective": internal_decision.internal_allowed,
-                "dry_run_detail": internal_decision.code,
-                "dry_run_config_enabled": False,
-                "checked_at": self.engine.utc_now_iso(),
-            },
+            guard_state,
+            guard_attrs,
         )
 
     def _publish_deployed_version(self) -> None:
@@ -707,7 +895,8 @@ class OverflightMonitor(hass.Hass):
             if not second_external.external_allowed:
                 external_decision = second_external
 
-        if not internal_decision.internal_allowed and not external_decision.external_allowed:
+        # Extern = Behördenmail; Intern = BCC/Protokoll (allein = Test an dich).
+        if not external_decision.external_allowed and not internal_decision.internal_allowed:
             self.log(
                 f"{origin}: Mailversand blockiert (kein Kanal aktiv: "
                 f"internal={internal_decision.code}, external={external_decision.code})",
@@ -716,34 +905,33 @@ class OverflightMonitor(hass.Hass):
             return False
 
         rules = self.engine.evaluate_rules(self.runner.config, overflight)
-        sent_channels: list[str] = []
-
-        if internal_decision.internal_allowed:
-            ok = self._dispatch_email_channel(
-                overflight,
-                rules=rules,
-                origin=origin,
-                channel="internal",
-            )
-            if ok:
-                sent_channels.append("internal")
-
         if external_decision.external_allowed:
             ok = self._dispatch_email_channel(
                 overflight,
                 rules=rules,
                 origin=origin,
                 channel="external",
+                include_protocol_copy=internal_decision.internal_allowed,
             )
-            if ok:
-                sent_channels.append("external")
-
-        if not sent_channels:
-            self.log(
-                f"{origin}: Mailversand fehlgeschlagen (kein Kanal zugestellt)",
-                level="ERROR",
+            if not ok:
+                self.log(
+                    f"{origin}: Mailversand fehlgeschlagen (Extern nicht zugestellt)",
+                    level="ERROR",
+                )
+                return False
+        else:
+            ok = self._dispatch_email_channel(
+                overflight,
+                rules=rules,
+                origin=origin,
+                channel="internal",
             )
-            return False
+            if not ok:
+                self.log(
+                    f"{origin}: Mailversand fehlgeschlagen (Intern/Test nicht zugestellt)",
+                    level="ERROR",
+                )
+                return False
 
         if origin == "Mail-Button":
             self._consume_email_pick(overflight)
@@ -805,6 +993,28 @@ class OverflightMonitor(hass.Hass):
         )
         return path
 
+    def _send_internal_only_copy(
+        self,
+        *,
+        origin: str,
+        subject: str,
+        body: str,
+        to_addrs: list[str],
+        bcc_addrs: list[str],
+    ) -> str:
+        """Test/protocol mail to self when Extern is off and Intern is on."""
+        protocol_subject = f"Nur Intern: {subject}".strip()
+        protocol_body = (
+            "Interner Testversand (Extern aus) — Protokollkopie der Beschwerde-Mail\n"
+            f"Würde extern an: {', '.join(to_addrs) if to_addrs else '—'}\n"
+            f"BCC-Ziel (Archiv): {', '.join(bcc_addrs) if bcc_addrs else '—'}\n"
+            "\n"
+            f"{body}"
+        )
+        path = self._call_internal_notify(subject=protocol_subject, body=protocol_body)
+        self.log(f"{origin}: Intern-Test (Nur Intern) via {path}")
+        return path
+
     def _dispatch_email_channel(
         self,
         overflight: dict[str, Any],
@@ -812,37 +1022,330 @@ class OverflightMonitor(hass.Hass):
         rules: list[str],
         origin: str,
         channel: str,
+        include_protocol_copy: bool = False,
     ) -> bool:
-        """Send one channel (internal or external) and always append emails.log."""
-        message = self.engine.build_email_message(
-            self.runner.config,
-            overflight,
-            rules,
-            channel=channel,  # type: ignore[arg-type]
+        """Send external and/or internal protocol mail with durable audit transitions."""
+        audit = self._require_email_audit()
+        audit_mod = getattr(self, "_email_audit_mod", None)
+        if audit is None or audit_mod is None:
+            self.log(
+                f"{origin}: Mailversand fail-closed (Audit nicht verfügbar)",
+                level="ERROR",
+            )
+            return False
+        if getattr(audit, "external_send_blocked", False):
+            self.log(
+                f"{origin}: Mailversand fail-closed (jobs.json unsicher / nicht rekonstruiert)",
+                level="ERROR",
+            )
+            try:
+                audit.set_problem("jobs_materialization_corrupt")
+            except Exception:  # noqa: BLE001
+                pass
+            self._publish_email_ops()
+            return False
+
+        origin_key = "manual" if "Button" in origin or "button" in origin.lower() else "auto"
+        flight_id = str(overflight.get("id") or overflight.get("icao24") or "unknown")
+        feedback_count = overflight.get("manual_feedback_count")
+        callsign = (overflight.get("callsign") or overflight.get("icao24") or "?").strip()
+
+        # Map UI channel names onto audit channels.
+        if channel == "internal":
+            audit_channel = "internal_test"
+            recipient_roles = [audit_mod.RECIPIENT_ROLE_INTERNAL_ARCHIVE]
+        else:
+            audit_channel = "external"
+            recipient_roles = [audit_mod.RECIPIENT_ROLE_AUTHORITY]
+
+        job_id = audit_mod.mail_job_id(
+            flight_id,
+            origin=origin_key,  # type: ignore[arg-type]
+            channel=audit_channel,  # type: ignore[arg-type]
+            feedback_count=int(feedback_count) if feedback_count else None,
         )
-        to_addrs = self.engine._normalize_email_addresses(message.get("to"))
-        bcc_addrs = self.engine._normalize_email_addresses(message.get("bcc"))
-        subject = str(message.get("subject") or "").strip()
-        body = str(message.get("body") or "").strip()
+        existing = audit.get_job(job_id)
+        if existing and existing.get("status") in {
+            "submitted",
+            "partial",
+            "unknown",
+            "failed_terminal",
+        }:
+            # Already handed off, unclear, or exhausted — never blind-retry external.
+            if existing.get("status") == "partial" and include_protocol_copy:
+                return self._retry_internal_protocol_only(
+                    overflight,
+                    origin=origin,
+                    rules=rules,
+                    flight_id=flight_id,
+                    origin_key=origin_key,
+                    feedback_count=feedback_count,
+                    callsign=callsign,
+                )
+            self.log(
+                f"{origin}: Job {job_id} bereits {existing.get('status')} — kein erneuter Extern-Versand"
+            )
+            if existing.get("status") == "failed_terminal":
+                self.engine.mark_email_processed(
+                    overflight,
+                    status="failed_terminal",
+                    sent=True,
+                )
+                overflight["email_error_code"] = str(
+                    existing.get("result_code") or "retry_exhausted"
+                )
+                overflight.pop("email_next_retry_at", None)
+                return False
+            return existing.get("status") in {"submitted", "partial"}
+
+        attempt = int((existing or {}).get("attempt") or 0) + 1
         notify_path = ""
         status = "error"
         detail = ""
+        message: dict[str, Any] = {}
+        msg_hash = None
+        external_submitted = False
+        protocol_ok = None
 
         try:
-            if not to_addrs:
-                status = "recipient_missing"
-                detail = f"{channel}_recipient_missing"
-                self.log(f"{origin}: {channel} blockiert ({detail})", level="ERROR")
+            build_channel = "external" if channel == "internal" else channel
+            message = self.engine.build_email_message(
+                self.runner.config,
+                overflight,
+                rules,
+                channel=build_channel,  # type: ignore[arg-type]
+            )
+            subject = str(message.get("subject") or "").strip()
+            body = str(message.get("body") or "").strip()
+            msg_hash = audit_mod.message_sha256(subject, body)
+            to_addrs = self.engine._normalize_email_addresses(message.get("to"))
+            bcc_addrs = self.engine._normalize_email_addresses(message.get("bcc"))
+
+            try:
+                audit.append_event(
+                    mail_job_id=job_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel=audit_channel,  # type: ignore[arg-type]
+                    from_status=(existing or {}).get("status"),
+                    to_status="prepared",
+                    result_code="message_prepared",
+                    attempt=attempt,
+                    feedback_count=int(feedback_count) if feedback_count else None,
+                    message_sha256_value=msg_hash,
+                    template_id=message.get("template_id"),
+                    slot_id=message.get("slot_id"),
+                    tone=message.get("tone"),
+                    recipient_roles=recipient_roles,
+                    extra={"callsign": callsign},
+                )
+            except Exception as audit_exc:  # noqa: BLE001
+                self.log(
+                    f"{origin}: Audit prepared fehlgeschlagen — fail-closed: {audit_exc}",
+                    level="ERROR",
+                )
+                try:
+                    audit.set_problem("audit_write_failed")
+                except Exception:  # noqa: BLE001
+                    pass
+                self._publish_email_ops()
                 return False
 
-            if channel == "external":
+            if channel == "internal":
+                if not subject and not body:
+                    audit.append_event(
+                        mail_job_id=job_id,
+                        flight_id=flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel=audit_channel,  # type: ignore[arg-type]
+                        from_status="prepared",
+                        to_status="failed_terminal",
+                        result_code="template_invalid",
+                        attempt=attempt,
+                        message_sha256_value=msg_hash,
+                        extra={"callsign": callsign},
+                    )
+                    audit.set_problem("template_invalid")
+                    self.engine.mark_email_processed(
+                        overflight, status="failed_terminal", sent=True
+                    )
+                    overflight["email_error_code"] = "template_invalid"
+                    return False
+            elif channel == "external":
+                if not to_addrs:
+                    audit.append_event(
+                        mail_job_id=job_id,
+                        flight_id=flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel=audit_channel,  # type: ignore[arg-type]
+                        from_status="prepared",
+                        to_status="failed_terminal",
+                        result_code="recipient_missing",
+                        attempt=attempt,
+                        message_sha256_value=msg_hash,
+                        extra={"callsign": callsign},
+                    )
+                    audit.set_problem("recipient_missing")
+                    self.engine.mark_email_processed(
+                        overflight, status="failed_terminal", sent=True
+                    )
+                    overflight["email_error_code"] = "recipient_missing"
+                    return False
+                ext_ref = self.email_external_notify_service or "notify.overflight_monitor_external"
+                if len(ext_ref.split(".", 1)) != 2:
+                    audit.append_event(
+                        mail_job_id=job_id,
+                        flight_id=flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel=audit_channel,  # type: ignore[arg-type]
+                        from_status="prepared",
+                        to_status="failed_terminal",
+                        result_code="notify_unavailable",
+                        attempt=attempt,
+                        message_sha256_value=msg_hash,
+                        extra={"callsign": callsign},
+                    )
+                    audit.set_problem("notify_unavailable")
+                    self.engine.mark_email_processed(
+                        overflight, status="failed_terminal", sent=True
+                    )
+                    overflight["email_error_code"] = "notify_unavailable"
+                    return False
+            else:
+                audit.append_event(
+                    mail_job_id=job_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel=audit_channel,  # type: ignore[arg-type]
+                    from_status="prepared",
+                    to_status="failed_terminal",
+                    result_code="notify_unavailable",
+                    attempt=attempt,
+                    message_sha256_value=msg_hash,
+                    extra={"callsign": callsign},
+                )
+                self.engine.mark_email_processed(
+                    overflight, status="failed_terminal", sent=True
+                )
+                return False
+
+            try:
+                audit.append_event(
+                    mail_job_id=job_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel=audit_channel,  # type: ignore[arg-type]
+                    from_status="prepared",
+                    to_status="submitting",
+                    result_code="notify_call_started",
+                    attempt=attempt,
+                    message_sha256_value=msg_hash,
+                    template_id=message.get("template_id"),
+                    slot_id=message.get("slot_id"),
+                    tone=message.get("tone"),
+                    recipient_roles=recipient_roles,
+                    extra={"callsign": callsign},
+                )
+            except Exception as audit_exc:  # noqa: BLE001
+                self.log(
+                    f"{origin}: Audit submitting fehlgeschlagen — fail-closed: {audit_exc}",
+                    level="ERROR",
+                )
+                audit.set_problem("audit_write_failed")
+                self._publish_email_ops()
+                return False
+
+            if channel == "internal":
+                notify_path = self._send_internal_only_copy(
+                    origin=origin,
+                    subject=subject,
+                    body=body,
+                    to_addrs=to_addrs,
+                    bcc_addrs=bcc_addrs,
+                )
+                detail = "internal_only=ok"
+                status = "ok"
+            else:
+                # Outbox must exist BEFORE HA notify when a protocol copy will
+                # follow — otherwise a later outbox I/O failure leaves partial
+                # without a reproducible payload (endless outbox_missing polls).
+                need_outbox = bool(include_protocol_copy and bcc_addrs)
+                if need_outbox:
+                    try:
+                        audit.save_outbox(
+                            job_id,
+                            subject=subject,
+                            body=body,
+                            to_addrs=to_addrs,
+                            bcc_addrs=bcc_addrs,
+                            message_sha256_value=str(msg_hash or ""),
+                            template_id=message.get("template_id"),
+                            slot_id=message.get("slot_id"),
+                            tone=message.get("tone"),
+                        )
+                    except Exception as outbox_exc:  # noqa: BLE001
+                        self.log(
+                            f"{origin}: Outbox-Schreiben vor Extern fehlgeschlagen "
+                            f"— fail-closed: {outbox_exc}",
+                            level="ERROR",
+                        )
+                        # Same retry contract as notify_failed: never call external
+                        # notify without a durable outbox; backoff on the flight.
+                        try:
+                            if attempt >= audit_mod.MAX_RETRY_ATTEMPTS:
+                                audit.append_event(
+                                    mail_job_id=job_id,
+                                    flight_id=flight_id,
+                                    origin=origin_key,  # type: ignore[arg-type]
+                                    channel=audit_channel,  # type: ignore[arg-type]
+                                    from_status="submitting",
+                                    to_status="failed_terminal",
+                                    result_code="outbox_write_retry_exhausted",
+                                    attempt=attempt,
+                                    message_sha256_value=msg_hash,
+                                    extra={"callsign": callsign},
+                                )
+                                audit.set_problem("outbox_write_retry_exhausted")
+                                overflight.pop("email_next_retry_at", None)
+                                self.engine.mark_email_processed(
+                                    overflight, status="failed_terminal", sent=True
+                                )
+                                overflight["email_error_code"] = (
+                                    "outbox_write_retry_exhausted"
+                                )
+                            else:
+                                retry_at = audit_mod.next_retry_iso(attempt)
+                                audit.append_event(
+                                    mail_job_id=job_id,
+                                    flight_id=flight_id,
+                                    origin=origin_key,  # type: ignore[arg-type]
+                                    channel=audit_channel,  # type: ignore[arg-type]
+                                    from_status="submitting",
+                                    to_status="failed_retryable",
+                                    result_code="outbox_write_failed",
+                                    attempt=attempt,
+                                    next_retry_at=retry_at,
+                                    message_sha256_value=msg_hash,
+                                    extra={"callsign": callsign},
+                                )
+                                audit.set_problem(
+                                    "outbox_write_failed", retry_at=retry_at
+                                )
+                                overflight["email_next_retry_at"] = retry_at
+                                overflight["email_attempt"] = attempt
+                                overflight["email_last_attempt_at"] = (
+                                    self.engine.utc_now_iso()
+                                )
+                        except Exception:  # noqa: BLE001
+                            try:
+                                audit.set_problem("outbox_write_failed")
+                            except Exception:  # noqa: BLE001
+                                pass
+                        self._publish_email_ops()
+                        return False
+
                 ext_ref = self.email_external_notify_service or "notify.overflight_monitor_external"
                 ext_parts = ext_ref.split(".", 1)
-                if len(ext_parts) != 2:
-                    status = "misconfigured"
-                    detail = f"invalid external notify: {ext_ref}"
-                    self.log(f"{origin}: {detail}", level="ERROR")
-                    return False
                 self.call_service(
                     f"{ext_parts[0]}/{ext_parts[1]}",
                     title=subject,
@@ -850,53 +1353,230 @@ class OverflightMonitor(hass.Hass):
                     target=to_addrs,
                 )
                 notify_path = f"{ext_ref}:target={len(to_addrs)}"
-                # Real SMTP BCC is not available on HA notify — send archive copy.
-                if bcc_addrs:
+                external_submitted = True
+                # Keep/refresh outbox after successful handoff (also when no BCC).
+                if not need_outbox:
                     try:
-                        protocol_path = self._send_external_protocol_copy(
-                            origin=origin,
+                        audit.save_outbox(
+                            job_id,
                             subject=subject,
                             body=body,
                             to_addrs=to_addrs,
                             bcc_addrs=bcc_addrs,
+                            message_sha256_value=str(msg_hash or ""),
+                            template_id=message.get("template_id"),
+                            slot_id=message.get("slot_id"),
+                            tone=message.get("tone"),
                         )
-                        if protocol_path:
-                            notify_path = f"{notify_path}+protocol:{protocol_path}"
-                            detail = "protocol_copy=ok"
-                    except Exception as proto_exc:  # noqa: BLE001
-                        detail = f"protocol_copy_failed:{type(proto_exc).__name__}:{proto_exc}"
-                        self.log(
-                            f"{origin}: Protokollkopie Extern fehlgeschlagen: {proto_exc}",
-                            level="ERROR",
-                        )
-            else:
-                notify_path = self._call_internal_notify(subject=subject, body=body)
-            status = "ok"
+                    except Exception:  # noqa: BLE001
+                        # Protocol not required — do not fail the external handoff.
+                        pass
+                if include_protocol_copy and bcc_addrs:
+                    protocol_ok = self._dispatch_protocol_copy_job(
+                        overflight,
+                        origin=origin,
+                        origin_key=origin_key,
+                        flight_id=flight_id,
+                        feedback_count=feedback_count,
+                        callsign=callsign,
+                        subject=subject,
+                        body=body,
+                        to_addrs=to_addrs,
+                        bcc_addrs=bcc_addrs,
+                        parent_hash=msg_hash,
+                        template_id=message.get("template_id"),
+                        slot_id=message.get("slot_id"),
+                        tone=message.get("tone"),
+                    )
+                    detail = (
+                        "protocol_copy=ok" if protocol_ok else "protocol_copy_failed"
+                    )
+                    if protocol_ok:
+                        notify_path = f"{notify_path}+protocol"
+                        try:
+                            audit.clear_outbox(job_id)
+                        except Exception:  # noqa: BLE001
+                            pass
+                elif include_protocol_copy and not bcc_addrs:
+                    detail = "protocol_copy_skipped:no_bcc"
+                    protocol_ok = None
+                    try:
+                        audit.clear_outbox(job_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
+                    detail = "protocol_copy_skipped:internal_off"
+                    protocol_ok = None
+                    try:
+                        audit.clear_outbox(job_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                status = "ok"
         except Exception as exc:  # noqa: BLE001
-            status = "notify_failed"
             detail = f"{type(exc).__name__}:{exc}"
+            # Before HA accepted the notify: template/config → terminal;
+            # after submitting started: transport → retryable.
+            if external_submitted:
+                status = "notify_failed"
+            else:
+                current = audit.get_job(job_id) or {}
+                if current.get("status") == "submitting":
+                    status = "notify_failed"
+                else:
+                    status = "template_failed"
             self.log(
                 f"{origin}: {channel} Notify fehlgeschlagen: {exc}",
                 level="ERROR",
             )
-        finally:
             try:
-                self.engine.append_email_log(
-                    self.runner.email_log,
-                    origin=origin,
-                    channel=channel,
-                    status=status,
-                    overflight=overflight,
-                    message=message,
-                    notify_path=notify_path,
-                    detail=detail,
+                self.runner.error_log.write(f"mail_notify_failed:{channel}:{exc}")
+            except Exception:  # noqa: BLE001
+                pass
+
+        # Persist outcome in audit (and legacy emails.log append-only).
+        try:
+            if status == "ok":
+                to_status = "partial" if external_submitted and protocol_ok is False else "submitted"
+                result_code = (
+                    "protocol_copy_failed"
+                    if to_status == "partial"
+                    else "notify_submitted"
                 )
-                self._publish_email_log()
-            except Exception as log_exc:  # noqa: BLE001
-                self.log(
-                    f"{origin}: emails.log Schreibfehler: {log_exc}",
-                    level="WARNING",
+                audit.append_event(
+                    mail_job_id=job_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel=audit_channel,  # type: ignore[arg-type]
+                    from_status="submitting",
+                    to_status=to_status,
+                    result_code=result_code,
+                    attempt=attempt,
+                    message_sha256_value=msg_hash,
+                    template_id=message.get("template_id"),
+                    slot_id=message.get("slot_id"),
+                    tone=message.get("tone"),
+                    recipient_roles=recipient_roles,
+                    extra={"callsign": callsign},
                 )
+                if to_status == "partial":
+                    audit.set_problem("protocol_copy_failed")
+                    protocol_job_id = audit_mod.mail_job_id(
+                        flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel="internal_protocol",
+                        feedback_count=int(feedback_count) if feedback_count else None,
+                    )
+                    protocol_job = audit.get_job(protocol_job_id) or {}
+                    retry_at = protocol_job.get("next_retry_at") or audit_mod.next_retry_iso(
+                        int(protocol_job.get("attempt") or 1)
+                    )
+                    overflight["email_next_retry_at"] = retry_at
+                    overflight["email_attempt"] = attempt
+                else:
+                    audit.clear_problem_if_codes(
+                        {"notify_unavailable", "recipient_missing", "template_invalid"}
+                    )
+                    overflight.pop("email_next_retry_at", None)
+                    overflight["email_attempt"] = attempt
+            elif status == "template_failed":
+                from_status = (existing or {}).get("status") or "prepared"
+                audit.append_event(
+                    mail_job_id=job_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel=audit_channel,  # type: ignore[arg-type]
+                    from_status=from_status,
+                    to_status="failed_terminal",
+                    result_code="template_invalid",
+                    attempt=attempt,
+                    message_sha256_value=msg_hash,
+                    extra={"callsign": callsign},
+                )
+                audit.set_problem("template_invalid")
+                self.engine.mark_email_processed(
+                    overflight, status="failed_terminal", sent=True
+                )
+                overflight["email_error_code"] = "template_invalid"
+                overflight.pop("email_next_retry_at", None)
+            elif status == "notify_failed":
+                if attempt >= audit_mod.MAX_RETRY_ATTEMPTS:
+                    audit.append_event(
+                        mail_job_id=job_id,
+                        flight_id=flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel=audit_channel,  # type: ignore[arg-type]
+                        from_status="submitting",
+                        to_status="failed_terminal",
+                        result_code="retry_exhausted",
+                        attempt=attempt,
+                        message_sha256_value=msg_hash,
+                        extra={"callsign": callsign},
+                    )
+                    audit.set_problem("retry_exhausted")
+                    overflight.pop("email_next_retry_at", None)
+                    self.engine.mark_email_processed(
+                        overflight, status="failed_terminal", sent=True
+                    )
+                    overflight["email_error_code"] = "retry_exhausted"
+                else:
+                    retry_at = audit_mod.next_retry_iso(attempt)
+                    audit.append_event(
+                        mail_job_id=job_id,
+                        flight_id=flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel=audit_channel,  # type: ignore[arg-type]
+                        from_status="submitting",
+                        to_status="failed_retryable",
+                        result_code="notify_unavailable",
+                        attempt=attempt,
+                        next_retry_at=retry_at,
+                        message_sha256_value=msg_hash,
+                        extra={"callsign": callsign},
+                    )
+                    audit.set_problem("notify_unavailable", retry_at=retry_at)
+                    overflight["email_next_retry_at"] = retry_at
+                    overflight["email_attempt"] = attempt
+                    overflight["email_last_attempt_at"] = self.engine.utc_now_iso()
+            else:
+                # Terminal config / message errors already audited above.
+                pass
+        except Exception as audit_exc:  # noqa: BLE001
+            # External already accepted by HA → unknown, never blind-retry.
+            self.log(
+                f"{origin}: Audit nach Notify fehlgeschlagen: {audit_exc}",
+                level="ERROR",
+            )
+            try:
+                if external_submitted or status == "ok":
+                    audit.set_problem("submit_outcome_unknown")
+                else:
+                    audit.set_problem("audit_write_failed")
+            except Exception:  # noqa: BLE001
+                pass
+            if external_submitted or status == "ok":
+                # Treat as unknown acceptance — do not report failure that would retry.
+                status = "ok"
+
+        try:
+            self.engine.append_email_log(
+                self.runner.email_log,
+                origin=origin,
+                channel=channel,
+                status=status,
+                overflight=overflight,
+                message=message or {"subject": "", "to": [], "bcc": []},
+                notify_path=notify_path,
+                detail=detail,
+            )
+        except Exception as log_exc:  # noqa: BLE001
+            self.log(f"{origin}: emails.log Schreibfehler: {log_exc}", level="WARNING")
+            if status == "ok":
+                try:
+                    audit.set_problem("audit_write_failed")
+                except Exception:  # noqa: BLE001
+                    pass
+
+        self._publish_email_ops()
 
         if status != "ok":
             return False
@@ -906,20 +1586,443 @@ class OverflightMonitor(hass.Hass):
             f"tone={message.get('tone') or '-'} "
             f"template={message.get('template_id') or '-'}"
         )
+        log_subject = (
+            f"Nur Intern: {message.get('subject')}"
+            if channel == "internal"
+            else message.get("subject")
+        )
         self.log(
-            f"{origin}: E-Mail ({channel}) für "
-            f"{overflight.get('callsign') or overflight.get('icao24') or 'unbekannt'} "
+            f"{origin}: E-Mail ({channel}) für {callsign} "
             f"({', '.join(rules) if rules else 'ohne Regel'}, "
-            f"{slot_meta}, subject={subject!r}, notify={notify_path}, "
-            f"to={', '.join(to_addrs)})"
+            f"{slot_meta}, subject={log_subject!r}, notify={notify_path})"
         )
         return True
+
+    def _require_email_audit(self) -> Any | None:
+        audit = getattr(self, "email_audit", None)
+        if audit is not None:
+            return audit
+        # Unit tests construct the app via ``__new__`` — provide ephemeral audit.
+        try:
+            engine_dir = Path(self.engine.__file__).resolve().parent  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            audit_mod = _load_email_audit_module(engine_dir)
+            root = Path(tempfile.mkdtemp(prefix="overflight-email-audit-"))
+            self.email_audit = audit_mod.EmailAuditStore(root)
+            self._email_audit_mod = audit_mod
+            if not hasattr(self, "_published_states"):
+                self._published_states = {}
+            return self.email_audit
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Mail-Audit ephemeral init failed: {exc}", level="ERROR")
+            return None
+
+    def _dispatch_protocol_copy_job(
+        self,
+        overflight: dict[str, Any],
+        *,
+        origin: str,
+        origin_key: str,
+        flight_id: str,
+        feedback_count: Any,
+        callsign: str,
+        subject: str,
+        body: str,
+        to_addrs: list[str],
+        bcc_addrs: list[str],
+        parent_hash: str | None,
+        template_id: Any,
+        slot_id: Any,
+        tone: Any,
+    ) -> bool:
+        """Separate internal_protocol attempt; never triggers a second external send."""
+        audit = self._require_email_audit()
+        audit_mod = getattr(self, "_email_audit_mod", None)
+        if audit is None or audit_mod is None:
+            return False
+        job_id = audit_mod.mail_job_id(
+            flight_id,
+            origin=origin_key,  # type: ignore[arg-type]
+            channel="internal_protocol",
+            feedback_count=int(feedback_count) if feedback_count else None,
+        )
+        existing = audit.get_job(job_id)
+        if existing and existing.get("status") == "submitted":
+            return True
+        if existing and existing.get("status") == "failed_terminal":
+            return False
+        retry_at = (existing or {}).get("next_retry_at")
+        if retry_at:
+            try:
+                if time.time() < self.engine.parse_iso(str(retry_at)).timestamp():
+                    overflight["email_next_retry_at"] = retry_at
+                    return False
+            except Exception:  # noqa: BLE001
+                pass
+        attempt = int((existing or {}).get("attempt") or 0) + 1
+        try:
+            audit.append_event(
+                mail_job_id=job_id,
+                flight_id=flight_id,
+                origin=origin_key,  # type: ignore[arg-type]
+                channel="internal_protocol",
+                from_status=(existing or {}).get("status"),
+                to_status="prepared",
+                result_code="protocol_prepared",
+                attempt=attempt,
+                message_sha256_value=parent_hash,
+                template_id=template_id,
+                slot_id=slot_id,
+                tone=tone,
+                recipient_roles=[audit_mod.RECIPIENT_ROLE_INTERNAL_ARCHIVE],
+                extra={"callsign": callsign},
+            )
+            audit.append_event(
+                mail_job_id=job_id,
+                flight_id=flight_id,
+                origin=origin_key,  # type: ignore[arg-type]
+                channel="internal_protocol",
+                from_status="prepared",
+                to_status="submitting",
+                result_code="notify_call_started",
+                attempt=attempt,
+                message_sha256_value=parent_hash,
+                extra={"callsign": callsign},
+            )
+            self._send_external_protocol_copy(
+                origin=origin,
+                subject=subject,
+                body=body,
+                to_addrs=to_addrs,
+                bcc_addrs=bcc_addrs,
+            )
+            audit.append_event(
+                mail_job_id=job_id,
+                flight_id=flight_id,
+                origin=origin_key,  # type: ignore[arg-type]
+                channel="internal_protocol",
+                from_status="submitting",
+                to_status="submitted",
+                result_code="notify_submitted",
+                attempt=attempt,
+                message_sha256_value=parent_hash,
+                extra={"callsign": callsign},
+            )
+            # Promote parent external partial → submitted once protocol succeeds.
+            parent_id = audit_mod.mail_job_id(
+                flight_id,
+                origin=origin_key,  # type: ignore[arg-type]
+                channel="external",
+                feedback_count=int(feedback_count) if feedback_count else None,
+            )
+            parent = audit.get_job(parent_id)
+            if parent and parent.get("status") == "partial":
+                audit.append_event(
+                    mail_job_id=parent_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel="external",
+                    from_status="partial",
+                    to_status="submitted",
+                    result_code="notify_submitted",
+                    attempt=int(parent.get("attempt") or attempt),
+                    message_sha256_value=parent.get("message_sha256") or parent_hash,
+                    extra={"callsign": callsign, "protocol_recovered": True},
+                )
+                audit.clear_problem_if_codes({"protocol_copy_failed"})
+            overflight.pop("email_next_retry_at", None)
+            try:
+                parent_id = audit_mod.mail_job_id(
+                    flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel="external",
+                    feedback_count=int(feedback_count) if feedback_count else None,
+                )
+                audit.clear_outbox(parent_id)
+            except Exception:  # noqa: BLE001
+                pass
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"{origin}: Protokollkopie fehlgeschlagen: {exc}", level="ERROR")
+            try:
+                if attempt >= audit_mod.MAX_RETRY_ATTEMPTS:
+                    audit.append_event(
+                        mail_job_id=job_id,
+                        flight_id=flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel="internal_protocol",
+                        from_status="submitting",
+                        to_status="failed_terminal",
+                        result_code="retry_exhausted",
+                        attempt=attempt,
+                        message_sha256_value=parent_hash,
+                        extra={"callsign": callsign},
+                    )
+                    audit.set_problem("protocol_copy_failed")
+                    overflight.pop("email_next_retry_at", None)
+                    try:
+                        parent_id = audit_mod.mail_job_id(
+                            flight_id,
+                            origin=origin_key,  # type: ignore[arg-type]
+                            channel="external",
+                            feedback_count=int(feedback_count) if feedback_count else None,
+                        )
+                        audit.clear_outbox(parent_id)
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
+                    next_at = audit_mod.next_retry_iso(attempt)
+                    audit.append_event(
+                        mail_job_id=job_id,
+                        flight_id=flight_id,
+                        origin=origin_key,  # type: ignore[arg-type]
+                        channel="internal_protocol",
+                        from_status="submitting",
+                        to_status="failed_retryable",
+                        result_code="notify_unavailable",
+                        attempt=attempt,
+                        next_retry_at=next_at,
+                        message_sha256_value=parent_hash,
+                        extra={"callsign": callsign},
+                    )
+                    audit.set_problem("protocol_copy_failed", retry_at=next_at)
+                    overflight["email_next_retry_at"] = next_at
+            except Exception:  # noqa: BLE001
+                pass
+            return False
+
+    def _retry_internal_protocol_only(
+        self,
+        overflight: dict[str, Any],
+        *,
+        origin: str,
+        rules: list[str],
+        flight_id: str,
+        origin_key: str,
+        feedback_count: Any,
+        callsign: str,
+    ) -> bool:
+        """Retry only the protocol channel after an external ``partial`` outcome.
+
+        Uses the protected outbox payload from the original external handoff so
+        the protocol copy cannot drift to a different subject/body.
+        """
+        audit = self._require_email_audit()
+        audit_mod = getattr(self, "_email_audit_mod", None)
+        if audit is None or audit_mod is None:
+            return False
+        parent_id = audit_mod.mail_job_id(
+            flight_id,
+            origin=origin_key,  # type: ignore[arg-type]
+            channel="external",
+            feedback_count=int(feedback_count) if feedback_count else None,
+        )
+        outbox = audit.load_outbox(parent_id)
+        if not outbox:
+            self.log(
+                f"{origin}: Protokoll-Retry fail-closed (Outbox fehlt für {parent_id})",
+                level="ERROR",
+            )
+            # Without a reproducible payload the protocol job cannot continue —
+            # mark it terminal so deliver closes the flight instead of looping.
+            protocol_id = audit_mod.mail_job_id(
+                flight_id,
+                origin=origin_key,  # type: ignore[arg-type]
+                channel="internal_protocol",
+                feedback_count=int(feedback_count) if feedback_count else None,
+            )
+            existing_proto = audit.get_job(protocol_id) or {}
+            try:
+                audit.append_event(
+                    mail_job_id=protocol_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel="internal_protocol",
+                    from_status=existing_proto.get("status"),
+                    to_status="failed_terminal",
+                    result_code="outbox_missing",
+                    attempt=int(existing_proto.get("attempt") or 1),
+                    message_sha256_value=existing_proto.get("message_sha256"),
+                    extra={"callsign": callsign},
+                )
+                audit.set_problem("outbox_missing")
+            except Exception:  # noqa: BLE001
+                try:
+                    audit.set_problem("outbox_missing")
+                except Exception:  # noqa: BLE001
+                    pass
+            self._publish_email_ops()
+            return False
+        subject = str(outbox.get("subject") or "").strip()
+        body = str(outbox.get("body") or "").strip()
+        to_addrs = self.engine._normalize_email_addresses(outbox.get("to"))
+        bcc_addrs = self.engine._normalize_email_addresses(outbox.get("bcc"))
+        parent_hash = str(outbox.get("message_sha256") or "")
+        expected = audit_mod.message_sha256(subject, body)
+        if not parent_hash or parent_hash != expected:
+            self.log(
+                f"{origin}: Protokoll-Retry fail-closed (Outbox-Hash mismatch)",
+                level="ERROR",
+            )
+            protocol_id = audit_mod.mail_job_id(
+                flight_id,
+                origin=origin_key,  # type: ignore[arg-type]
+                channel="internal_protocol",
+                feedback_count=int(feedback_count) if feedback_count else None,
+            )
+            existing_proto = audit.get_job(protocol_id) or {}
+            try:
+                audit.append_event(
+                    mail_job_id=protocol_id,
+                    flight_id=flight_id,
+                    origin=origin_key,  # type: ignore[arg-type]
+                    channel="internal_protocol",
+                    from_status=existing_proto.get("status"),
+                    to_status="failed_terminal",
+                    result_code="outbox_hash_mismatch",
+                    attempt=int(existing_proto.get("attempt") or 1),
+                    message_sha256_value=parent_hash or None,
+                    extra={"callsign": callsign},
+                )
+                audit.set_problem("outbox_hash_mismatch")
+            except Exception:  # noqa: BLE001
+                try:
+                    audit.set_problem("outbox_hash_mismatch")
+                except Exception:  # noqa: BLE001
+                    pass
+            self._publish_email_ops()
+            return False
+        if not bcc_addrs:
+            audit.clear_outbox(parent_id)
+            return True
+        ok = self._dispatch_protocol_copy_job(
+            overflight,
+            origin=origin,
+            origin_key=origin_key,
+            flight_id=flight_id,
+            feedback_count=feedback_count,
+            callsign=callsign,
+            subject=subject,
+            body=body,
+            to_addrs=to_addrs,
+            bcc_addrs=bcc_addrs,
+            parent_hash=parent_hash,
+            template_id=outbox.get("template_id"),
+            slot_id=outbox.get("slot_id"),
+            tone=outbox.get("tone"),
+        )
+        self._publish_email_ops()
+        return ok
+
+    def _protocol_job_for_flight(self, overflight: dict[str, Any]) -> dict[str, Any] | None:
+        audit = self._require_email_audit()
+        audit_mod = getattr(self, "_email_audit_mod", None)
+        if audit is None or audit_mod is None:
+            return None
+        flight_id = str(overflight.get("id") or overflight.get("icao24") or "unknown")
+        feedback_count = overflight.get("manual_feedback_count")
+        job_id = audit_mod.mail_job_id(
+            flight_id,
+            origin="auto",
+            channel="internal_protocol",
+            feedback_count=int(feedback_count) if feedback_count else None,
+        )
+        return audit.get_job(job_id)
+
+    def _external_job_for_flight(self, overflight: dict[str, Any]) -> dict[str, Any] | None:
+        audit = self._require_email_audit()
+        audit_mod = getattr(self, "_email_audit_mod", None)
+        if audit is None or audit_mod is None:
+            return None
+        flight_id = str(overflight.get("id") or overflight.get("icao24") or "unknown")
+        feedback_count = overflight.get("manual_feedback_count")
+        job_id = audit_mod.mail_job_id(
+            flight_id,
+            origin="auto",
+            channel="external",
+            feedback_count=int(feedback_count) if feedback_count else None,
+        )
+        return audit.get_job(job_id)
+
+    def _protocol_copy_still_pending(self, overflight: dict[str, Any]) -> bool:
+        external = self._external_job_for_flight(overflight) or {}
+        protocol = self._protocol_job_for_flight(overflight) or {}
+        if external.get("status") == "partial":
+            return protocol.get("status") != "failed_terminal"
+        return protocol.get("status") in {
+            "failed_retryable",
+            "prepared",
+            "submitting",
+        }
+
+    def _audit_mail_decision(
+        self,
+        overflight: dict[str, Any],
+        *,
+        status: str,
+        result_code: str | None = None,
+    ) -> None:
+        """Persist terminal selection/suppression outcomes in the structured audit."""
+        audit = self._require_email_audit()
+        audit_mod = getattr(self, "_email_audit_mod", None)
+        if audit is None or audit_mod is None:
+            return
+        flight_id = str(overflight.get("id") or overflight.get("icao24") or "unknown")
+        feedback_count = overflight.get("manual_feedback_count")
+        callsign = (overflight.get("callsign") or overflight.get("icao24") or "?").strip()
+        code = str(result_code or status)
+        if status.startswith("suppressed"):
+            to_status = "suppressed"
+        elif status in {"not_selected", "expired", "failed_terminal"}:
+            to_status = status
+        else:
+            return
+        job_id = audit_mod.mail_job_id(
+            flight_id,
+            origin="auto",
+            channel="external",
+            feedback_count=int(feedback_count) if feedback_count else None,
+        )
+        existing = audit.get_job(job_id)
+        if existing and existing.get("status") in {
+            "submitted",
+            "partial",
+            "unknown",
+            "submitting",
+            "failed_terminal",
+        }:
+            return
+        try:
+            audit.append_event(
+                mail_job_id=job_id,
+                flight_id=flight_id,
+                origin="auto",
+                channel="external",
+                from_status=(existing or {}).get("status"),
+                to_status=to_status,
+                result_code=code,
+                attempt=int((existing or {}).get("attempt") or 1),
+                feedback_count=int(feedback_count) if feedback_count else None,
+                extra={"callsign": callsign},
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"Mail-Audit decision fehlgeschlagen: {exc}", level="WARNING")
+            try:
+                audit.set_problem("audit_write_failed")
+            except Exception:  # noqa: BLE001
+                pass
+        self._publish_email_ops()
 
     def _deliver_auto_email(self, overflight: dict[str, Any], rules: list[str]) -> bool:
         """HA notify delivery for the delayed auto-mail path.
 
         When Master or both channels are intentionally off, consume the debt
-        immediately (no retry backlog). Transient notify failures still retry.
+        immediately (no retry backlog). Intern alone sends a local test/
+        protocol copy. Transient notify failures still retry.
+        Partial (external ok, protocol pending) leaves the flight due so later
+        polls retry only ``internal_protocol``.
         """
         master = self.engine.evaluate_email_policy(
             self.runner.config,
@@ -932,6 +2035,11 @@ class OverflightMonitor(hass.Hass):
                     status="suppressed_mail_off",
                     sent=True,
                 )
+                self._audit_mail_decision(
+                    overflight,
+                    status="suppressed_mail_off",
+                    result_code="suppressed_mail_off",
+                )
                 return True
             return False
 
@@ -939,24 +2047,50 @@ class OverflightMonitor(hass.Hass):
             self.runner.config,
             state_getter=self.get_state,
         )
-        external = self.engine.evaluate_external_email_policy(
+        external_policy = self.engine.evaluate_external_email_policy(
             self.runner.config,
             state_getter=self.get_state,
         )
-        if not internal.internal_allowed and not external.external_allowed:
+        if not internal.internal_allowed and not external_policy.external_allowed:
             self.engine.mark_email_processed(
                 overflight,
                 status="suppressed_channel_off",
                 sent=True,
             )
+            self._audit_mail_decision(
+                overflight,
+                status="suppressed_channel_off",
+                result_code="suppressed_channel_off",
+            )
             return True
 
         ok = self._send_email_for_overflight(overflight, origin="Auto-Mail")
+        protocol_job = self._protocol_job_for_flight(overflight) or {}
+        external_job = self._external_job_for_flight(overflight) or {}
+
+        # External already handed off + protocol exhausted: close as lasting partial.
+        # Must run before the early ``not ok`` return — dispatch returns False when
+        # the terminal protocol retry fails, which previously left an endless poll.
+        if (
+            external_job.get("status") in {"partial", "submitted"}
+            and protocol_job.get("status") == "failed_terminal"
+        ):
+            self.engine.mark_email_processed(overflight, status="partial", sent=True)
+            overflight["email_error_code"] = "protocol_copy_failed"
+            overflight.pop("email_next_retry_at", None)
+            return True
+
         if not ok:
+            # Terminal external failures are already marked processed inside dispatch.
+            return bool(overflight.get("email_sent"))
+
+        if self._protocol_copy_still_pending(overflight):
+            # Keep due for protocol-only retries; external idempotency blocks resend.
             return False
-        if internal.internal_allowed and external.external_allowed:
+
+        if internal.internal_allowed and external_policy.external_allowed:
             delivery = "submitted_both"
-        elif external.external_allowed:
+        elif external_policy.external_allowed:
             delivery = "submitted"
         else:
             delivery = "internal"
@@ -970,6 +2104,7 @@ class OverflightMonitor(hass.Hass):
             self.runner.store,
             self.runner.email_log,
             deliver=self._deliver_auto_email,
+            on_decision=self._audit_mail_decision,
         )
         if processed:
             self._persist_archive()
@@ -1134,24 +2269,9 @@ class OverflightMonitor(hass.Hass):
 
     def _ensure_map_slots(self) -> None:
         """Register device_tracker slots so the map card always has entities."""
-        loc = self.runner.config.get("location", {})
-        lat = loc.get("latitude")
-        lon = loc.get("longitude")
         for slot in range(1, self.map_slots + 1):
             dev_id = self._tracker_dev_id(slot)
             entity_id = f"device_tracker.{dev_id}"
-            if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
-                try:
-                    # device_tracker.see creates/registers the entity in HA.
-                    self.call_service(
-                        "device_tracker/see",
-                        dev_id=dev_id,
-                        gps=[float(lat), float(lon)],
-                        gps_accuracy=1,
-                        location_name="home",
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    self.log(f"Map-Slot anlegen fehlgeschlagen ({dev_id}): {exc}")
             self._clear_map_slot(slot)
             if not self.entity_exists(entity_id):
                 self.log(f"Warnung: {entity_id} nach Anlegen nicht vorhanden")
@@ -1458,16 +2578,6 @@ class OverflightMonitor(hass.Hass):
         label = ac["callsign"] or ac["icao24"].upper()
         color = self._altitude_color(ac.get("altitude_ft"))
         picture = self._plane_marker_picture(color)
-        try:
-            self.call_service(
-                "device_tracker/see",
-                dev_id=dev_id,
-                gps=[ac["latitude"], ac["longitude"]],
-                gps_accuracy=75,
-                location_name="not_home",
-            )
-        except Exception as exc:  # noqa: BLE001 — keep poll loop alive
-            self.log(f"device_tracker.see fehlgeschlagen ({dev_id}): {exc}")
         self.set_state(
             entity_id,
             state="not_home",
@@ -1523,8 +2633,7 @@ class OverflightMonitor(hass.Hass):
 
     def poll(self, kwargs: dict[str, Any]) -> None:
         self._publish_site_status()
-        self._publish_email_guard()
-        self._publish_email_log()
+        self._publish_email_ops()
         stats = self.runner.poll()
         new_completed = self.runner.consume_new_completed()
         self._archive_new_completed(new_completed)
@@ -1752,6 +2861,51 @@ class OverflightMonitor(hass.Hass):
                 "lines_7": trend["lines_7"],
                 "lines_30": trend["lines_30"],
                 "period": "letzte 7 / 30 Kalendertage (Europe/Berlin)",
+            },
+        )
+
+        breakdown = self.runner.corridor_breakdown()
+        self.set_state(
+            f"{self.entity_prefix}_statistics",
+            state=str(breakdown["corridor_total"]),
+            attributes={
+                "friendly_name": f"{self.display_name} Statistics",
+                "icon": "mdi:chart-box-outline",
+                "unit_of_measurement": "Korridor",
+                "state_class": "measurement",
+                "period": breakdown["period"],
+                "period_start": breakdown["period_start"],
+                "period_end": breakdown["period_end"],
+                "lookback_days": breakdown["lookback_days"],
+                "week_count": breakdown["week_count"],
+                "hour_baseline_start": breakdown["hour_baseline_start"],
+                "hour_baseline_end": breakdown["hour_baseline_end"],
+                "hour_baseline_days": breakdown["hour_baseline_days"],
+                "alt_min_ft": breakdown["alt_min_ft"],
+                "alt_avg_ft": breakdown["alt_avg_ft"],
+                "alt_max_ft": breakdown["alt_max_ft"],
+                "by_hour": breakdown["by_hour"],
+                "by_weekday": breakdown["by_weekday"],
+                "by_week": breakdown["by_week"],
+                "by_weekday_hour": breakdown["by_weekday_hour"],
+                "altitude_bands": breakdown["altitude_bands"],
+                "by_hour_count": breakdown["by_hour_count"],
+                "by_hour_avg_per_day": breakdown["by_hour_avg_per_day"],
+                "by_hour_today_count": breakdown["by_hour_today_count"],
+                "by_hour_alt_avg": breakdown["by_hour_alt_avg"],
+                "by_hour_labels": breakdown["by_hour_labels"],
+                "by_weekday_count": breakdown["by_weekday_count"],
+                "by_weekday_avg_per_day": breakdown["by_weekday_avg_per_day"],
+                "by_weekday_alt_avg": breakdown["by_weekday_alt_avg"],
+                "by_weekday_labels": breakdown["by_weekday_labels"],
+                "by_week_count": breakdown["by_week_count"],
+                "by_week_alt_min": breakdown["by_week_alt_min"],
+                "by_week_alt_avg": breakdown["by_week_alt_avg"],
+                "by_week_alt_max": breakdown["by_week_alt_max"],
+                "by_week_labels": breakdown["by_week_labels"],
+                "altitude_band_labels": breakdown["altitude_band_labels"],
+                "altitude_band_counts": breakdown["altitude_band_counts"],
+                "checked_at": self.engine.utc_now_iso(),
             },
         )
         # Persist heuristic MUC tags applied during this poll.

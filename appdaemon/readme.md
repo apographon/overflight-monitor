@@ -6,6 +6,7 @@
 
 - `overflight_monitor/overflight_monitor.py` ist der AppDaemon-Wrapper
 - `overflight_monitor/engine/overflight_monitor.py` enthält die eigentliche Logik
+- `overflight_monitor/engine/email_audit.py` – JSONL-Mail-Audit + Outbox (`260810.01`)
 - `overflight_monitor/engine/long_term_storage.py` enthält das optionale,
   standardmäßig deaktivierte SQLite-Langzeitarchiv
 - `overflight_monitor/engine/config.base.json` – generische Basis (Git)
@@ -21,10 +22,23 @@
 - Freigabe: UI „E-Mail aktiv“ (`kill_switch_entity`) muss **`on`** sein
 - Präsenz: `email_presence_mode` / `email_presence_entity` in `apps.yaml`
 - Slots, Quota, Fließtext-Platzhalter: [email-texte.md](../email-texte.md)
-- Dry-Run intern; External-Helper getrennt
+- Extern = Behördenmail; Intern = BCC dazu bzw. allein Test (`Nur Intern:`)
 - Mail-Button: Feedback zuerst am Flug, dann optional Mail (frisch, ohne Quota);
   siehe [email-texte.md](../email-texte.md)
+- Audit/Retry/Outbox: [email-betrieb-zielbild.md](../email-betrieb-zielbild.md);
+  Laufzeitdaten unter App-`data/email-audit/` (nicht in HA speichern)
 - Push nicht vorgesehen
+
+## Detection (Kurz)
+
+- Radius / Poll: `detection.radius_km`, `poll_interval_seconds`
+- Dedup nach Abschluss: `detection.dedup_window_minutes`
+- Miss-Toleranz (`260810.02`/`.03`): `detection.exit_miss_polls` (Default **3**) —
+  erfolgreiche leere Snapshots zählen Misses; Providerfehler nicht.
+  Initial-Poll aktualisiert vorhandene Legacy-Datensätze, registriert aber
+  keine neuen Überflüge.
+  Details: [technikkonzept.md](../technikkonzept.md),
+  [adsb-miss-toleranz-handover.md](../adsb-miss-toleranz-handover.md)
 
 ## Installation
 
@@ -39,5 +53,9 @@ Die einzige operative Anleitung ist
 - Runtime-Guard: Placeholder-Standort (48.0/11.0) sperrt ADS-B;
   Dashboard: `sensor.overflight_monitor_site`.
 - Einziger Repo-Pfad für die App: `appdaemon/apps/overflight_monitor/`
+- Map-Slots werden ausschließlich per `set_state` gepflegt; die alte
+  `device_tracker.see`-Abhängigkeit ist entfernt.
 - Release-ID: `YYMMDD.NN` (`DEPLOYED_VERSION`); siehe README „Releases“.
 - `calibration.*` = lokale Heuristik (Standort nachkalibrieren).
+- Statistics: `statistics.lookback_days` / `week_count` → Sensor
+  `sensor.overflight_monitor_statistics` und Dashboard-Reiter Statistics.
