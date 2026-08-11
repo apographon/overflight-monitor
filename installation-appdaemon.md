@@ -237,7 +237,7 @@ bash install.sh \
   --dry-run \
   --dest /config/appdaemon \
   --release-id RELEASE_ID \
-  --dashboard-source dashboard/overflight_monitor.yaml \
+  --dashboard-source dashboard/overflight-monitor.yaml \
   --dashboard-target /config/lovelace/overflight_monitor.yaml
 ```
 
