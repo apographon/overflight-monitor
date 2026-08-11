@@ -181,10 +181,16 @@
       ]
     }
   ],
+  "statistics": {
+    "lookback_days": 30,
+    "week_count": 12
+  },
   "paths": {
     "database": "data/overflights.txt",
     "email_log": "data/emails.log",
+    "email_audit": "data/email-audit",
     "error_log": "data/errors.log",
+
     "track_log": "data/track.jsonl"
   }
 }

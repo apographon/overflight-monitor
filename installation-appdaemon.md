@@ -6,6 +6,150 @@ Dieses Dokument ist die einzige operative Anleitung für Build, Transport,
 Installation und Rollback. Findings und offene Weiterentwicklungen stehen in
 `code_review_findings.md`.
 
+## DevOps-Prozessmodell
+
+Dieser Abschnitt beschreibt den grundsätzlich verbindlichen Release- und
+Deployment-Prozess. Releases dürfen die Phasen nicht zusammenziehen oder
+überspringen. Die konkrete read-only Vorbereitung eines Releases ist in
+[`deployment-vorbereitung-handover.md`](deployment-vorbereitung-handover.md)
+beschrieben.
+
+### 1. Änderung und Review
+
+1. Änderungen ausschließlich im Repository entwickeln; produktive Site-Dateien,
+   Secrets, Archive und Runtime-Daten nicht in den Source-Bestand übernehmen.
+2. Scope und betroffene Laufzeitdateien dokumentieren.
+3. Neue oder geänderte Fehlerpfade mit deterministischen Regressionstests
+   absichern.
+4. Review-Findings vor der Release-Vorbereitung schließen oder ausdrücklich als
+   akzeptierten Restpunkt dokumentieren.
+5. In dieser Phase erfolgen kein Zugriff auf produktive Zustände, kein
+   Serviceaufruf und kein Deployment.
+
+### 2. Build und lokaler Qualitätsnachweis
+
+1. Vollständige Testsuite, Syntaxprüfung, Installer-Check und
+   `git diff --check` ausführen.
+2. Installer-Quellen auf Vollständigkeit prüfen. Wrapper, Engine, Zusatzmodule,
+   Basis-/Example-Konfigurationen und Versionsdatei müssen aus demselben Stand
+   stammen.
+3. Das Release bei irgendeinem Fehler blockieren; Teilmengen grüner Tests sind
+   kein Release-Nachweis.
+4. Testanzahl, Befehle, Exit-Codes und bekannte Einschränkungen dokumentieren.
+
+### 3. Read-only Deployment-Preflight
+
+1. Source- und Zielstand lesen, ohne den HA-Host zu verändern.
+2. Neue, noch nicht verwendete Release-ID im Format `YYMMDD.NN` bestimmen.
+3. Manifest und SHA-256 der zu installierenden Dateien erstellen.
+4. Zielpfade, vorhandene Release-ID, Archivmetadaten und zu erhaltende lokale
+   Dateien prüfen.
+5. Kommunikationsschutz und Storage-Modus read-only prüfen.
+6. Installer ausschließlich mit `--dry-run` und den späteren endgültigen
+   Parametern ausführen.
+7. Ergebnis als `DEPLOYMENT_BEREIT` oder `DEPLOYMENT_BLOCKIERT` dokumentieren.
+
+Ein Dirty-Worktree ist kein automatisch freigegebenes Release. Jede deployte
+Datei muss im Manifest enthalten und dieser konkrete Stand ausdrücklich
+freigegeben sein. Ein separater Release-Commit ist für Nachvollziehbarkeit und
+Rollback vorzuziehen.
+
+### 4. Freigabe
+
+Vor dem ersten produktiven Schreibzugriff müssen Benutzer beziehungsweise
+Release-Verantwortlicher explizit freigeben:
+
+- Release-ID und Manifest;
+- Zielsystem und Zielpfade;
+- Backup- und Rollback-Plan;
+- Kommunikationsschutz;
+- Dashboard-Entscheidung;
+- bekannte Restpunkte.
+
+Die Freigabe des Code-Deployments ist keine Freigabe für externe E-Mails,
+SQLite-Cutover, Dashboard-Umbauten oder andere unabhängige Betriebsänderungen.
+
+### 5. Backup und kontrollierte Installation
+
+1. AppDaemon kontrolliert stoppen.
+2. Externes Backup der vorhandenen App, lokalen Konfiguration, `apps.yaml` und
+   des kanonischen Archivs erstellen.
+3. Backup-Vollständigkeit und Prüfsummen bestätigen.
+4. Schutzschalter unmittelbar vor dem Ziel-Write erneut prüfen.
+5. Installer mit exakt denselben Parametern wie im akzeptierten Dry-Run
+   ausführen.
+6. Nur Exit-Code `0` als erfolgreiche Installation behandeln.
+7. Installierte Release-ID und Dateihashes gegen das freigegebene Manifest
+   prüfen.
+
+Der Installer verändert kein Storage-Mode-Dashboard. YAML-Dashboards werden nur
+mit expliziter Quelle und explizitem Ziel als Teil desselben Rollback-Verbunds
+installiert.
+
+### 6. Start und Smoke-Test
+
+1. AppDaemon erst nach erfolgreicher Installation und Hashprüfung starten.
+2. Mindestens 15 Minuten beobachten: Start, Imports, Polling, Providerfehler,
+   Entitäten, Archivintegrität und Kommunikationsschutz.
+3. Ein Providerfehler darf keine aktiven Flüge abschließen.
+4. `long_term_storage.enabled=false` und das Ausbleiben einer neuen
+   SQLite-Datei bestätigen, solange kein separater Cutover freigegeben wurde.
+5. Dashboard nur read-only prüfen; fehlende Entities oder YAML-Fehler sind
+   Releasefehler.
+
+### 7. Kommunikations- und Funktionstests
+
+Ein interner Mailtest benötigt eine eigene Freigabe nach bestandenem
+Code-Smoke-Test. Externe Kommunikation bleibt dabei gesperrt. Ein externer
+SMTP-/Notify-Test benötigt eine weitere ausdrückliche Freigabe und einen vorher
+abgenommenen Empfänger-/Headervertrag.
+
+Keine Smoke-Test-Freigabe darf automatisch einen Helper umschalten oder einen
+Notify-Service auslösen.
+
+### 8. Beobachtung und Abschluss
+
+1. Nach dem Smoke-Test bis T+60 Minuten engmaschig beobachten.
+2. Bis T+6 Stunden mindestens stündlich prüfen.
+3. Nach T+24 Stunden Archivintegrität, Polling, Fehlerstatus, Sensoren und
+   Kommunikationsschutz abschließend bewerten.
+4. Evidenzpaket und endgültige Entscheidung dokumentieren.
+5. Erst dann das Release als betrieblich abgeschlossen kennzeichnen.
+
+### 9. Rollback
+
+Bei Startunfähigkeit, Datenkorruption, unerwarteter Kommunikation,
+abweichenden Hashes oder Installer-Exit `6`/`7` gilt:
+
+1. AppDaemon gestoppt lassen beziehungsweise kontrolliert stoppen.
+2. Keine weiteren Installationsversuche auf einem gemischten Zielstand
+   durchführen.
+3. Vorherige App-Version aus dem geprüften externen Backup wiederherstellen.
+4. Lokale Site-Konfiguration und Archiv nur aus ihren eigenen geprüften Backups
+   wiederherstellen; niemals durch Repo-Beispiele ersetzen.
+5. Wiederhergestellte Version, Hashes und Archivintegrität read-only prüfen.
+6. Ursache dokumentieren und für einen neuen Versuch eine neue Release-ID
+   verwenden.
+
+### 10. Verantwortlichkeiten und Nachweise
+
+| Rolle | Verantwortung |
+| --- | --- |
+| Coding Agent | Implementierung, Tests, Manifest und nachvollziehbare Übergabe |
+| Review | Scope, Datenintegrität, Kommunikations- und Rollback-Risiken prüfen |
+| Deployment-Agent | Gates strikt ausführen, keine stillen Scope-Erweiterungen |
+| Benutzer/Release-Verantwortlicher | Schreibzugriff, Neustart und unabhängige Betriebsfreigaben autorisieren |
+
+Für jedes Deployment bleiben mindestens erhalten:
+
+- Release-ID und Zeitstempel;
+- Source- und Zielmanifest mit SHA-256;
+- Test-, Check- und Dry-Run-Ergebnisse;
+- Backup-Nachweis;
+- Installer- und Smoke-Test-Ergebnis;
+- redigierte Schutzprüfung ohne Secrets oder Empfängeradressen;
+- Rollback-Entscheidung und offene Restpunkte.
+
 ## Aktuelles Stop-Gate
 
 **Die SQLite-Aktivierung ist gesperrt, nicht der unabhängige Build-Check.**
@@ -32,7 +176,8 @@ folgende Wiederanlauf vollständig erfolgreich ist.
 5. Installation ausführen. Der korrigierte Installer verwendet
    `.overflight-tmp.<basename>.*` und damit kein reserviertes `._`-Muster.
 6. Nur bei Exit-Code 0 prüfen, dass Wrapper, `__init__.py`, Engine,
-   `long_term_storage.py` und `DEPLOYED_VERSION` aus derselben Release stammen.
+   `email_audit.py`, `long_term_storage.py` und `DEPLOYED_VERSION` aus
+   derselben Release stammen.
 7. Bei erneutem Fehler AppDaemon gestoppt lassen. Weil der vorherige
    Installer-Rollback bereits fehlgeschlagen war, im Zweifel das externe
    Backup von vor dem ersten Fehlversuch verwenden, nicht den gemischten
@@ -117,15 +262,16 @@ Wichtig:
   Secrets oder personenbezogenen Inhalte enthalten.
 - Storage-Mode-Dashboards nicht direkt unter `.storage` schreiben. Für sie muss
   zuerst ein freigegebener YAML-/Include-Deployment-Weg festgelegt werden.
-- Aktuelles Overflight-Monitor-Dashboard: Storage-Mode unter URL-Pfad `poing-air`
-  (Sidebar-Titel: Overflight Monitor). Repo-Spiegel: `dashboard/poing-air.yaml`.
-  E-Mail-Protokoll: Subview `/poing-air/email-log` via Sensor
+- Aktuelles Overflight-Monitor-Dashboard: Storage-Mode unter URL-Pfad `overflight-monitor`
+  (Sidebar-Titel: Overflight Monitor). Repo-Spiegel: `dashboard/overflight-monitor.yaml`.
+  E-Mail-Protokoll: Subview `/overflight-monitor/email-log` via Sensor
   `sensor.overflight_monitor_email_log`. Feedback-Button:
-  `input_button.overflight_monitor_hat_gestort` (nie die alte entity_id
-  `input_button.poingair_hat_gestort` — Guard `tests/test_entity_naming.py`).
+  `input_button.overflight_monitor_hat_gestort` (nie die alte Legacy-Entity —
+  Guard `tests/test_entity_naming.py`).
   Updates laufen über den
   Home-Assistant-Dashboard-API-Weg (nicht über `--dashboard-target` auf
   `.storage`). Der Installer-Dashboard-Pfad bleibt für YAML-Mode-Ziele.
+
 - Ohne beide Dashboard-Parameter bleibt das bestehende Dashboard unverändert.
 
 ## Produktive Installation
@@ -149,13 +295,16 @@ Voraussetzungen:
   `off`.
 
 Hinweis zur Semantik: Der Schalter heißt intern oft „Kill-Switch“, in der UI
-aber „E-Mail aktiv“. **`on` = Versand erlaubt**, `off` = gesperrt. Slots,
-Quota, Präsenz und Textstil: [email-texte.md](./email-texte.md).
+**Master (Kill Switch)** unter **eMail Notifier**. **`on` = Versand erlaubt**,
+`off` = gesperrt. Daneben: **Extern (Externe eMails)** und **Intern (BCC)** —
+Intern allein sendet die Test/Protokollkopie mit Betreff `Nur Intern:`;
+bei Extern+Intern zusätzlich BCC `[Protokoll Extern]`. Details und Matrix:
+[email-texte.md](./email-texte.md).
 
 Solange die externe Kommunikation nicht ausdrücklich freigegeben ist, darf der
 External-Communication-Helper weder während noch nach dem Deployment auf `on`
-gesetzt werden. `dry_run=true` hat zusätzlich Vorrang: Selbst bei versehentlich
-aktiviertem External-Helper wird nur der interne Empfänger verwendet.
+gesetzt werden. Mit nur Intern (Extern `off`) bleiben Behördenempfänger
+unberührt.
 
 Installation auf dem Home-Assistant-Host:
 
@@ -652,10 +801,10 @@ Zeitpunkt | Zweck | anonymisierter Befehl | Exit-Code
 ```
 
 `deployment_summary.md` bestätigt die SHA-256-Werte von Wrapper,
-`__init__.py`, Engine, `long_term_storage.py` und `DEPLOYED_VERSION` und dass
-alle fünf Dateien aus demselben Paket stammen. Config, Secrets und
-Laufzeitdaten nicht hashen oder kopieren, wenn dadurch sensible Pfade oder
-Inhalte offengelegt würden.
+`__init__.py`, Engine, `email_audit.py`, `long_term_storage.py` und
+`DEPLOYED_VERSION` und dass alle genannten Dateien aus demselben Paket stammen.
+Config, Secrets und Laufzeitdaten nicht hashen oder kopieren, wenn dadurch
+sensible Pfade oder Inhalte offengelegt würden.
 
 ### 10. Manifest und Datenschutz
 

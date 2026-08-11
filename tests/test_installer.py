@@ -172,6 +172,16 @@ class InstallerTests(unittest.TestCase):
                 / "apps/overflight_monitor/engine/long_term_storage.py"
             ).is_file()
         )
+        self.assertTrue(
+            (
+                target
+                / "apps/overflight_monitor/engine/email_audit.py"
+            ).is_file()
+        )
+        self.assertEqual(
+            digest(SOURCE / "apps/overflight_monitor/engine/email_audit.py"),
+            digest(target / "apps/overflight_monitor/engine/email_audit.py"),
+        )
 
     def test_first_install_does_not_seed_example_as_live_config(self) -> None:
         target = self.base / "target"
@@ -201,6 +211,7 @@ class InstallerTests(unittest.TestCase):
             app / "__init__.py": "old init\n",
             engine / "overflight_monitor.py": "old engine\n",
             engine / "long_term_storage.py": "old long-term storage\n",
+            engine / "email_audit.py": "old email audit\n",
             app / "DEPLOYED_VERSION": "260101.10\n",
             engine / "config.json": '{"local": true}\n',
             target / "apps.yaml": "---\nlocal: true\n",

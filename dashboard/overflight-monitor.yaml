@@ -1,6 +1,6 @@
-# Local mirror of the live Home Assistant dashboard `poing-air`.
-# Sidebar title: Overflight Monitor. URL path remains `/poing-air`.
-# Protocol subview: `/poing-air/email-log` (opened via button).
+# Local mirror of the live Home Assistant dashboard `overflight-monitor`.
+# Sidebar title: Overflight Monitor. URL path: `/overflight-monitor`.
+# Protocol subview: `/overflight-monitor/email-log` (opened via button).
 #
 title: Overflight Monitor
 views:
@@ -180,9 +180,9 @@ views:
         cards:
           -
             type: heading
-            heading: Kommunikationsschutz
+            heading: eMail Notifier
             heading_style: title
-            icon: "mdi:shield-check"
+            icon: "mdi:email-outline"
           -
             type: markdown
             entity_id:
@@ -196,25 +196,25 @@ views:
               {% set internal = states('input_boolean.overflight_monitor_email_dry_run') %}
               {% set external_helper = states('input_boolean.overflight_monitor_external_communication_helper') %}
               {% set delivery = state_attr('sensor.overflight_monitor_email_guard', 'delivery_mode') | default('unbekannt', true) %}
-              
+
               {% if delivery == 'both' %}
-              **Achtung:** Intern **und** Extern freigegeben (`{{ delivery }}`).
+              **Achtung:** Extern freigegeben **mit** BCC/Protokollkopie (`{{ delivery }}`).
               {% elif delivery == 'external' %}
-              **Achtung:** Nur externe Zustellung freigegeben.
-              {% elif delivery == 'internal' %}
-              **Hinweis:** Nur interne Zustellung freigegeben.
+              **Achtung:** Nur externe Zustellung freigegeben (ohne BCC).
+              {% elif delivery == 'internal' or delivery == 'protocol_only' %}
+              **Hinweis:** Nur Intern — Test/Protokollkopie an dich (`Nur Intern:`).
               {% elif guard == 'blocked' or delivery == 'none' %}
               **Kommunikationsschutz aktiv:** kein Mail-Kanal freigegeben. Feedback bleibt möglich.
               {% else %}
               Guard: `{{ guard }}` / Modus `{{ delivery }}`.
               {% endif %}
-              
+
               | Prüfung | Wert |
               |---|---|
               | E-Mail-Guard | {{ guard }} |
-              | 1 Master | {{ mail_switch }} |
-              | 2 Intern | {{ internal }} |
-              | 3 Extern | {{ external_helper }} |
+              | Master | {{ mail_switch }} |
+              | Extern | {{ external_helper }} |
+              | Intern (BCC) | {{ internal }} |
               | Zustellmodus | {{ delivery }} |
             grid_options:
               columns: full
@@ -222,7 +222,7 @@ views:
           -
             type: tile
             entity: input_boolean.overflight_monitor_e_mail_aktiv
-            name: 1 Master
+            name: Master (Kill Switch)
             icon: "mdi:email-lock"
             show_name: true
             show_state: true
@@ -234,21 +234,8 @@ views:
               columns: 4
           -
             type: tile
-            entity: input_boolean.overflight_monitor_email_dry_run
-            name: 2 Intern
-            icon: "mdi:email-check-outline"
-            show_name: true
-            show_state: true
-            tap_action:
-              action: toggle
-            hold_action:
-              action: more-info
-            grid_options:
-              columns: 4
-          -
-            type: tile
             entity: input_boolean.overflight_monitor_external_communication_helper
-            name: 3 Extern
+            name: Extern (Externe eMails)
             icon: "mdi:email-arrow-right"
             show_name: true
             show_state: true
@@ -261,8 +248,21 @@ views:
             grid_options:
               columns: 4
           -
+            type: tile
+            entity: input_boolean.overflight_monitor_email_dry_run
+            name: Intern (BCC)
+            icon: "mdi:email-check-outline"
+            show_name: true
+            show_state: true
+            tap_action:
+              action: toggle
+            hold_action:
+              action: more-info
+            grid_options:
+              columns: 4
+          -
             type: markdown
-            content: "**Regel:** 1 Master an + 2 Intern und/oder 3 Extern. Beide an → zwei Mails. Versand → `emails.log`."
+            content: "**Regel:** Master an + Extern = Behördenmail. Intern = BCC dazu, oder allein Testmail an dich mit Betreff `Nur Intern:`."
             grid_options:
               columns: full
               rows: auto
@@ -344,7 +344,7 @@ views:
               {% else %}
               _Noch kein abgeschlossener Überflug._
               {% endif %}
-              
+
               **Letzter Alarm**
               {% if states('sensor.overflight_monitor_last_alert') not in ['unknown','unavailable','','none'] %}
               - Zeit: {{ state_attr('sensor.overflight_monitor_last_alert','time') | default('--:--') }}
@@ -387,37 +387,58 @@ views:
         cards:
           -
             type: heading
-            heading: E-Mail-Protokoll
+            heading: E-Mail-Betrieb
             heading_style: title
             icon: "mdi:email-search"
           -
             type: markdown
-            content: "Öffnet die letzten Einträge aus `emails.log` (nicht dauerhaft auf der Live-Seite)."
+            entity_id:
+              - sensor.overflight_monitor_email_guard
+              - sensor.overflight_monitor_email_last_result
+              - sensor.overflight_monitor_email_pending
+              - binary_sensor.overflight_monitor_email_problem
+            content: |-
+              {% set guard = states('sensor.overflight_monitor_email_guard') %}
+              {% set last = states('sensor.overflight_monitor_email_last_result') %}
+              {% set pending = states('sensor.overflight_monitor_email_pending') %}
+              {% set problem = states('binary_sensor.overflight_monitor_email_problem') %}
+              Guard `{{ guard }}` · letzter Ausgang `{{ last }}` · wartend `{{ pending }}`
+              {% if problem == 'on' %}
+
+              **Problem:** {{ state_attr('binary_sensor.overflight_monitor_email_problem', 'code') | default('offen', true) }}
+              {% endif %}
+
+              Vollständige Historie liegt im privaten AppDaemon-Audit (nicht im HA-Recorder).
             grid_options:
               columns: full
               rows: auto
           -
-            type: button
-            name: Protokoll öffnen
-            icon: "mdi:file-document-outline"
-            show_name: true
-            show_icon: true
+            type: tile
+            entity: sensor.overflight_monitor_email_last_result
+            name: Letzter Ausgang
+            icon: "mdi:email-check-outline"
             tap_action:
-              action: navigate
-              navigation_path: /poing-air/email-log
+              action: more-info
             grid_options:
-              columns: 6
-              rows: 2
+              columns: 4
           -
             type: tile
-            entity: sensor.overflight_monitor_email_log
-            name: Log-Zeilen
-            icon: "mdi:email-search"
+            entity: sensor.overflight_monitor_email_pending
+            name: Warteschlange
+            icon: "mdi:email-sync-outline"
             tap_action:
-              action: navigate
-              navigation_path: /poing-air/email-log
+              action: more-info
             grid_options:
-              columns: 6
+              columns: 4
+          -
+            type: tile
+            entity: binary_sensor.overflight_monitor_email_problem
+            name: Problem
+            icon: "mdi:email-alert"
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 4
       -
         type: grid
         column_span: 2
@@ -433,9 +454,9 @@ views:
               - sensor.overflight_monitor_corridor
             content: |-
               **Zeitraum:** {{ state_attr('sensor.overflight_monitor_corridor','period') }}
-              
+
               **Schwellen:** {{ state_attr('sensor.overflight_monitor_corridor','thresholds_line') }}
-              
+
               | Kennzahl | Wert |
               |---|---:|
               | In Flughöhe gesamt | {{ state_attr('sensor.overflight_monitor_corridor','airborne_total') | default(0, true) }} |
@@ -443,19 +464,19 @@ views:
               | davon MUC-Bezug | {{ state_attr('sensor.overflight_monitor_corridor','muc_total') | default(0, true) }} |
               | Laut | {{ state_attr('sensor.overflight_monitor_corridor','loud_total') | default(0, true) }} |
               | Hörbar | {{ state_attr('sensor.overflight_monitor_corridor','audible_total') | default(0, true) }} |
-              
+
               **Höhenbänder**
               {% set bands = state_attr('sensor.overflight_monitor_corridor','altitude_bands') %}
               {% if bands %}{% for b in bands %}
               - {{ b | replace('>', '&gt;') }}
               {% endfor %}{% else %}_keine Daten_{% endif %}
-              
+
               **Richtung**
               {% set sectors = state_attr('sensor.overflight_monitor_corridor','sectors') %}
               {% if sectors %}{% for s in sectors %}
               - {{ s }}
               {% endfor %}{% else %}_keine Daten_{% endif %}
-              
+
               **Alert-Regeln**
               {% set rules = state_attr('sensor.overflight_monitor_corridor','alert_rules') %}
               {% if rules %}{% for r in rules %}
@@ -482,7 +503,7 @@ views:
               {% if c and c|length > 0 %}{% for t in c %}
               - {{ t }}
               {% endfor %}{% else %}_Nichts in Prüfung._{% endif %}
-              
+
               **Warten auf OpenSky**
               {% set p = state_attr('sensor.overflight_monitor_active','pending_traces') %}
               {% if p and p|length > 0 %}{% for t in p %}
@@ -533,7 +554,7 @@ views:
               |---|---:|---:|---:|
               | 7 Tage | {{ state_attr('sensor.overflight_monitor_trend','sum_7_corridor') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_7_loud') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_7_completed') }} |
               | 30 Tage | {{ state_attr('sensor.overflight_monitor_trend','sum_30_corridor') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_30_loud') }} | {{ state_attr('sensor.overflight_monitor_trend','sum_30_completed') }} |
-              
+
               _Für Tagesdetails: Überschrift tippen._
             grid_options:
               columns: full
@@ -572,7 +593,7 @@ views:
               {% else %}
               **Status:** Betrieb ok · letzter Poll vor {{ age }}
               {% endif %}
-              
+
               | Kennzahl | Wert |
               |---|---|
               | Letzter Poll | {{ last }} |
@@ -647,7 +668,7 @@ views:
               {% set adsb_err = state_attr('sensor.overflight_monitor_last_run', 'adsb_error_code') %}
               {% set sqlite_cfg = state_attr('sensor.overflight_monitor_last_run', 'long_term_storage_enabled') %}
               {% set sqlite_active = state_attr('sensor.overflight_monitor_last_run', 'long_term_storage_active') %}
-              
+
               | Diagnose | Wert |
               |---|---|
               | Release / Version | {{ states('sensor.overflight_monitor_version') }} |
@@ -657,7 +678,7 @@ views:
               | Archiv-Einträge | {{ state_attr('sensor.overflight_monitor_last_run', 'archive_count') | default(state_attr('sensor.overflight_monitor_active', 'archive_count') | default('unbekannt', true), true) }} |
               | SQLite konfiguriert | {{ sqlite_cfg | default('unbekannt', true) }} |
               | SQLite aktiv | {{ sqlite_active | default('unbekannt', true) }} |
-              
+
               _ADS-B-/SQLite-Felder erscheinen nach dem nächsten Poll des neuen AppDaemon-Releases._
             grid_options:
               columns: full
@@ -731,42 +752,544 @@ views:
               columns: full
               rows: 5
   -
-    title: E-Mail-Protokoll
+    title: Statistics
+    path: statistics
+    type: sections
+    max_columns: 2
+    badges:
+      -
+        entity: sensor.overflight_monitor_statistics
+        name: Korridor
+        show_name: true
+        show_state: true
+        show_icon: true
+        icon: "mdi:chart-box-outline"
+        color: orange
+      -
+        entity: sensor.overflight_monitor_version
+        name: Version
+        show_name: true
+        show_state: true
+        icon: "mdi:tag"
+        color: teal
+    sections:
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Statistics
+            heading_style: title
+            icon: "mdi:chart-box-outline"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_statistics
+            content: |-
+              {% set s = 'sensor.overflight_monitor_statistics' %}
+              **Zeitraum:** {{ state_attr(s, 'period') | default('—', true) }}
+
+              | Kennzahl | Wert |
+              |---|---:|
+              | Korridor-Flüge | {{ states(s) }} |
+              | Höhe Min | {% set v = state_attr(s, 'alt_min_ft') %}{% if v is number %}{{ '{:,}'.format(v|int).replace(',', '.') }} ft{% else %}—{% endif %} |
+              | Höhe Mittel | {% set v = state_attr(s, 'alt_avg_ft') %}{% if v is number %}{{ '{:,}'.format(v|int).replace(',', '.') }} ft{% else %}—{% endif %} |
+              | Höhe Max | {% set v = state_attr(s, 'alt_max_ft') %}{% if v is number %}{{ '{:,}'.format(v|int).replace(',', '.') }} ft{% else %}—{% endif %} |
+
+              Auswertung aus dem Archiv (Europe/Berlin). Charts: ApexCharts.
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Tagesgang (Stunde)
+            heading_style: title
+            icon: "mdi:clock-outline"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_statistics
+            content: >-
+              Balken = Ø Flüge/Stunde über die letzten
+              {{ state_attr('sensor.overflight_monitor_statistics','hour_baseline_days') | default(30) }}
+              vollen Tage
+              ({{ state_attr('sensor.overflight_monitor_statistics','hour_baseline_start') }}
+              –
+              {{ state_attr('sensor.overflight_monitor_statistics','hour_baseline_end') }}).
+              Linie = heutige Anzahl je Stunde.
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: custom:apexcharts-card
+            header:
+              show: true
+              title: Ø 30 Tage vs. heute (je Stunde)
+              show_states: false
+            graph_span: 48h
+            update_interval: 5m
+            yaxis:
+              - id: count
+                decimals: 1
+                min: 0
+            apex_config:
+              chart:
+                height: 300
+                parentHeightOffset: 0
+              legend:
+                position: bottom
+              xaxis:
+                labels:
+                  datetimeFormatter:
+                    hour: HH
+            series:
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Ø / Tag
+                type: column
+                yaxis_id: count
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_hour || [];
+                  const base = new Date();
+                  base.setDate(base.getDate() - 1);
+                  base.setHours(0, 0, 0, 0);
+                  return rows.map((r) => {
+                    const hour = Number(r.hour ?? r.label);
+                    const d = new Date(base);
+                    d.setHours(hour, 0, 0, 0);
+                    return [d.getTime(), Number(r.avg_per_day || 0)];
+                  });
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Heute
+                type: line
+                stroke_width: 3
+                yaxis_id: count
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_hour || [];
+                  const base = new Date();
+                  base.setDate(base.getDate() - 1);
+                  base.setHours(0, 0, 0, 0);
+                  return rows.map((r) => {
+                    const hour = Number(r.hour ?? r.label);
+                    const d = new Date(base);
+                    d.setHours(hour, 0, 0, 0);
+                    return [d.getTime(), Number(r.today_count || 0)];
+                  });
+            grid_options:
+              columns: full
+              rows: 8
+          -
+            type: custom:apexcharts-card
+            header:
+              show: true
+              title: Ø / heute + mittlere Höhe (Fenster)
+              show_states: false
+            graph_span: 48h
+            update_interval: 5m
+            yaxis:
+              -
+                id: count
+                decimals: 1
+                min: 0
+                apex_config:
+                  tickAmount: 4
+              -
+                id: alt
+                opposite: true
+                decimals: 0
+                apex_config:
+                  tickAmount: 4
+            apex_config:
+              chart:
+                height: 300
+                parentHeightOffset: 0
+              legend:
+                position: bottom
+              xaxis:
+                labels:
+                  datetimeFormatter:
+                    hour: HH
+            series:
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Ø / Tag
+                type: column
+                yaxis_id: count
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_hour || [];
+                  const base = new Date();
+                  base.setDate(base.getDate() - 1);
+                  base.setHours(0, 0, 0, 0);
+                  return rows.map((r) => {
+                    const hour = Number(r.hour ?? r.label);
+                    const d = new Date(base);
+                    d.setHours(hour, 0, 0, 0);
+                    return [d.getTime(), Number(r.avg_per_day || 0)];
+                  });
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Heute
+                type: line
+                stroke_width: 3
+                yaxis_id: count
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_hour || [];
+                  const base = new Date();
+                  base.setDate(base.getDate() - 1);
+                  base.setHours(0, 0, 0, 0);
+                  return rows.map((r) => {
+                    const hour = Number(r.hour ?? r.label);
+                    const d = new Date(base);
+                    d.setHours(hour, 0, 0, 0);
+                    return [d.getTime(), Number(r.today_count || 0)];
+                  });
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Ø Höhe ft
+                type: line
+                yaxis_id: alt
+                stroke_width: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_hour || [];
+                  const base = new Date();
+                  base.setDate(base.getDate() - 1);
+                  base.setHours(0, 0, 0, 0);
+                  return rows.map((r) => {
+                    const hour = Number(r.hour ?? r.label);
+                    const d = new Date(base);
+                    d.setHours(hour, 0, 0, 0);
+                    const v = r.alt_avg_ft;
+                    return [d.getTime(), (v === null || v === undefined || v === '') ? null : Number(v)];
+                  });
+            grid_options:
+              columns: full
+              rows: 8
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Wochentag
+            heading_style: title
+            icon: "mdi:calendar-week"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_statistics
+            content: |-
+              {% set rows = state_attr('sensor.overflight_monitor_statistics','by_weekday') %}
+              {% if rows %}
+              | Tag | Flüge | Ø / Tag | Tage im Fenster | Ø Höhe |
+              |---|---:|---:|---:|---:|
+              {% for r in rows %}
+              | {{ r.label }} | {{ r.count }} | {{ r.avg_per_day }} | {{ r.days_in_window }} | {% if r.alt_avg_ft %}{{ r.alt_avg_ft }} ft{% else %}—{% endif %} |
+              {% endfor %}
+              {% else %}
+              _Keine Wochentag-Daten._
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_statistics
+            content: |-
+              **Verteilung Stunde × Wochentag**
+
+              {% set matrix = state_attr('sensor.overflight_monitor_statistics','by_weekday_hour') %}
+              {% set labels = state_attr('sensor.overflight_monitor_statistics','by_weekday_labels') %}
+              {% if matrix and labels %}
+              | Tag | Stunden mit Flügen (hh=Anzahl) |
+              |---|---|
+              {% for wi in range(labels|length) %}
+              {% set ns = namespace(bits=[]) %}
+              {% for h in range(24) %}
+              {% set v = matrix[wi][h] | int(0) %}
+              {% if v > 0 %}
+              {% set ns.bits = ns.bits + [('{:02d}'.format(h) ~ '=' ~ (v | string))] %}
+              {% endif %}
+              {% endfor %}
+              | {{ labels[wi] }} | {% if ns.bits %}{{ ns.bits | join(' · ') }}{% else %}_keine_{% endif %} |
+              {% endfor %}
+              {% else %}
+              _Keine Stunden×Wochentag-Daten (Sensor noch leer oder AppDaemon neu starten)._
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Kalenderwochen
+            heading_style: title
+            icon: "mdi:calendar-month"
+          -
+            type: custom:apexcharts-card
+            header:
+              show: true
+              title: Anzahl je Kalenderwoche
+              show_states: false
+            update_interval: 5m
+            graph_span: 12w
+            span:
+              end: isoWeek
+            yaxis:
+              - id: count
+                decimals: 0
+                min: 0
+            apex_config:
+              chart:
+                height: 280
+                parentHeightOffset: 0
+              xaxis:
+                labels:
+                  format: ww
+            series:
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Flüge
+                type: line
+                stroke_width: 3
+                yaxis_id: count
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_week || [];
+                  return rows.map((r) => {
+                    const d = new Date(`${r.week_start}T12:00:00`);
+                    return [d.getTime(), Number(r.count || 0)];
+                  });
+            grid_options:
+              columns: full
+              rows: 7
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_statistics
+            content: |-
+              **KW-Achse:** {{ state_attr('sensor.overflight_monitor_statistics','by_week_labels') | join(' · ') }}
+
+              {% set rows = state_attr('sensor.overflight_monitor_statistics','by_week') %}
+              {% if rows %}
+              | KW | Start | Flüge | Min | Mittel | Max |
+              |---|---|---:|---:|---:|---:|
+              {% for r in rows %}
+              | {{ r.label }} | {{ r.week_start }} | {{ r.count }} | {% if r.alt_min_ft %}{{ r.alt_min_ft }}{% else %}—{% endif %} | {% if r.alt_avg_ft %}{{ r.alt_avg_ft }}{% else %}—{% endif %} | {% if r.alt_max_ft %}{{ r.alt_max_ft }}{% else %}—{% endif %} |
+              {% endfor %}
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+          -
+            type: custom:apexcharts-card
+            header:
+              show: true
+              title: Höhe Min / Mittel / Max je KW
+              show_states: false
+            update_interval: 5m
+            graph_span: 12w
+            span:
+              end: isoWeek
+            yaxis:
+              -
+                id: alt
+                decimals: 0
+            apex_config:
+              chart:
+                height: 300
+                parentHeightOffset: 0
+              legend:
+                position: bottom
+            series:
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Min
+                type: line
+                yaxis_id: alt
+                stroke_width: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_week || [];
+                  return rows.map((r) => {
+                    const d = new Date(`${r.week_start}T12:00:00`);
+                    const v = r.alt_min_ft;
+                    return [d.getTime(), (v === null || v === undefined || v === '') ? null : Number(v)];
+                  });
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Mittel
+                type: line
+                yaxis_id: alt
+                stroke_width: 3
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_week || [];
+                  return rows.map((r) => {
+                    const d = new Date(`${r.week_start}T12:00:00`);
+                    const v = r.alt_avg_ft;
+                    return [d.getTime(), (v === null || v === undefined || v === '') ? null : Number(v)];
+                  });
+              -
+                entity: sensor.overflight_monitor_statistics
+                name: Max
+                type: line
+                yaxis_id: alt
+                stroke_width: 2
+                show:
+                  legend_value: false
+                  in_header: false
+                data_generator: |
+                  const rows = entity.attributes.by_week || [];
+                  return rows.map((r) => {
+                    const d = new Date(`${r.week_start}T12:00:00`);
+                    const v = r.alt_max_ft;
+                    return [d.getTime(), (v === null || v === undefined || v === '') ? null : Number(v)];
+                  });
+            grid_options:
+              columns: full
+              rows: 8
+      -
+        type: grid
+        column_span: 2
+        cards:
+          -
+            type: heading
+            heading: Höhenverteilung
+            heading_style: title
+            icon: "mdi:altimeter"
+          -
+            type: markdown
+            entity_id:
+              - sensor.overflight_monitor_statistics
+            content: |-
+              {% set labels = state_attr('sensor.overflight_monitor_statistics','altitude_band_labels') %}
+              {% set counts = state_attr('sensor.overflight_monitor_statistics','altitude_band_counts') %}
+              {% if labels and counts %}
+              | Band | Flüge |
+              |---|---:|
+              {% for i in range(labels|length) %}
+              | {{ labels[i] }} | **{{ counts[i] }}** |
+              {% endfor %}
+              {% else %}
+              _Keine Höhenband-Daten._
+              {% endif %}
+            grid_options:
+              columns: full
+              rows: auto
+  -
+    title: E-Mail-Betrieb
     path: email-log
     type: sections
     max_columns: 1
     subview: true
-    back_path: /poing-air/live
+    back_path: /overflight-monitor/live
     sections:
       -
         type: grid
         cards:
           -
             type: heading
-            heading: E-Mail-Protokoll
+            heading: E-Mail-Betrieb
             heading_style: title
             icon: "mdi:email-search"
           -
             type: markdown
             entity_id:
+              - sensor.overflight_monitor_email_guard
+              - sensor.overflight_monitor_email_last_result
+              - sensor.overflight_monitor_email_pending
+              - binary_sensor.overflight_monitor_email_problem
               - sensor.overflight_monitor_email_log
             content: |-
-              Letzte {{ state_attr('sensor.overflight_monitor_email_log', 'shown') | default(0) }} von {{ states('sensor.overflight_monitor_email_log') }} Zeilen
-              · aktualisiert {{ state_attr('sensor.overflight_monitor_email_log', 'updated_at') | default('—', true) }}
-              
-              ```
-              {{ state_attr('sensor.overflight_monitor_email_log', 'text') }}
-              ```
+              Rohzeilen aus `emails.log` werden nicht mehr in HA-Zuständen geführt.
+              Diese Ansicht zeigt nur kompakte Betriebszustände.
+
+              | Sensor | Wert |
+              |---|---|
+              | Guard | {{ states('sensor.overflight_monitor_email_guard') }} |
+              | Letzter Ausgang | {{ states('sensor.overflight_monitor_email_last_result') }} |
+              | Wartend | {{ states('sensor.overflight_monitor_email_pending') }} |
+              | Problem | {{ states('binary_sensor.overflight_monitor_email_problem') }} |
+              | Audit-Ereignisse | {{ states('sensor.overflight_monitor_email_log') }} |
+
+              Privates Audit: AppDaemon `data/email-audit/` (Pfad nicht als Entity-Attribut).
             grid_options:
               columns: full
               rows: auto
+          -
+            type: tile
+            entity: sensor.overflight_monitor_email_guard
+            name: Guard
+            icon: "mdi:email-lock"
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+          -
+            type: tile
+            entity: sensor.overflight_monitor_email_last_result
+            name: Letzter Ausgang
+            icon: "mdi:email-check-outline"
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+          -
+            type: tile
+            entity: sensor.overflight_monitor_email_pending
+            name: Warteschlange
+            icon: "mdi:email-sync-outline"
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
+          -
+            type: tile
+            entity: binary_sensor.overflight_monitor_email_problem
+            name: Problemflag
+            icon: "mdi:email-alert"
+            tap_action:
+              action: more-info
+            grid_options:
+              columns: 6
           -
             type: button
             name: Zurück zur Live-Ansicht
             icon: "mdi:arrow-left"
             tap_action:
               action: navigate
-              navigation_path: /poing-air/live
+              navigation_path: /overflight-monitor/live
             grid_options:
               columns: 6
               rows: 1

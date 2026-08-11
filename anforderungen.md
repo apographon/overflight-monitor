@@ -1,7 +1,7 @@
 # Overflight Monitor – Anforderungen
 
-**Stand:** 04.08.2026 (`260804.07`)  
-**Projekt:** Überflug-Erkennung über einem konfigurierbaren Beobachtungsstandort  
+**Stand:** 10.08.2026 (`260810.03`)
+**Projekt:** Überflug-Erkennung über einem konfigurierbaren Beobachtungsstandort
 **Zielplattform:** Home Assistant
 
 ## Ziel
@@ -21,9 +21,12 @@ kontrollierte E-Mails und ein „zu laut“-Feedback-Button.
 | F-05 | Schwellenwert-basierte Alerts | ✅ |
 | F-06 | Optionale Push-Benachrichtigungen | ❌ gestrichen — E-Mail reicht |
 | F-07 | Optionale E-Mail-Versandlogik | ✅ `email_action` + Slots/Stichprobe/Kanäle; siehe [email-texte.md](./email-texte.md) |
-| F-08 | Versandeinschränkung über Freigabe + Kanäle (+ optional Präsenz) | ✅ Master/Intern/Extern fail-closed; Präsenz `always` oder `home_only` |
-| F-09 | Home-Assistant-Dashboard zur Übersicht | ✅ produktiv (Poing-Air); Versionssensor live |
+| F-08 | Versandeinschränkung über Freigabe + Kanäle (+ optional Präsenz) | ✅ Master + Extern/Intern; Intern allein = `Nur Intern:`-Test; Extern+Intern = BCC; kein Backlog bei Re-Enable |
+| F-09 | Home-Assistant-Dashboard zur Übersicht | ✅ produktiv (Overflight Monitor); Versionssensor live |
 | F-10 | Feedback für spätere Kalibrierung | ✅ `manual_feedback_*` am Flug |
+| F-11 | Statistik-Auswertung (Stunde/WD/KW/Höhe) aus Archiv | ✅ Reiter Statistics + `sensor.overflight_monitor_statistics` |
+| F-12 | Robuster Mailbetrieb (Audit, Idempotenz, Retry) | ✅ JSONL-Audit + Outbox; Zielbild [email-betrieb-zielbild.md](./email-betrieb-zielbild.md) (`260810.01`) |
+| F-13 | ADS-B-Miss-Toleranz vor Überflug-Abschluss | ✅ `detection.exit_miss_polls` (Default 3); Providerfehler zählen nicht; Initial-Poll aktualisiert Legacy-Datensätze (`260810.02`/`.03`) |
 
 ## Nicht-funktionale Anforderungen
 
@@ -38,7 +41,8 @@ kontrollierte E-Mails und ein „zu laut“-Feedback-Button.
 ## Aktueller Fokus
 
 - AppDaemon stabil; Doku und Releases-Tabelle aktuell halten
-- E-Mail-Policy (`email_action`, Sample-Quote, Kanäle) konfigurierbar halten
+- Mailbetrieb (`260810.01`) und ADS-B-Miss-Toleranz (`260810.02`/`.03`) lokal
+  abgeschlossen; Prod-Deploy offen
 - SQLite erst nach Backup-Nachweis
 
 ## Dashboard- / E-Mail-Details
@@ -48,10 +52,18 @@ kontrollierte E-Mails und ein „zu laut“-Feedback-Button.
 - Betreff ohne Rufzeichen; Footer nur Kontakt
 - Entities: `sensor.overflight_monitor_*`,
   `input_button.overflight_monitor_hat_gestort`
+- Reiter **Statistics** (`/overflight-monitor/statistics`): ApexCharts aus
+  Archiv-Aggregation (Stunde, Wochentag, Heatmap, KW, Höhenbänder)
 - Kalibrierungs-Schwellen (`calibration.*`) = lokale Heuristik, dokumentiert in
+  [technikkonzept.md](./technikkonzept.md)
+- Mail-Audit: lokale JSONL-Dateien unter App-`data/email-audit/`; HA erhält
+  nur kompakte Ops-Projektion (kein Subject/Body)
+- Detection: `detection.exit_miss_polls` (Default 3) — siehe
   [technikkonzept.md](./technikkonzept.md)
 
 ## Offene Punkte
 
-- Miss-Toleranz, Enrichment-Fairness, Archiv-Migration, CI (Findings-Audit)
+- Enrichment-Fairness, Archiv-Migration, CI, Neustart-Persistenz (Findings)
+- Staging-SMTP / Backup-Restore für Mail-Audit-Daten
+- ADS-B `seen`/`seen_pos`-Bewertung (Folgepaket)
 - Langfristig: native HA-Integration prüfen

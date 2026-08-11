@@ -1228,6 +1228,13 @@ def overflight_local_date(overflight: dict[str, Any]) -> date | None:
     return instant.astimezone(LOCAL_TZ).date()
 
 
+def overflight_local_datetime(overflight: dict[str, Any]) -> datetime | None:
+    instant = overflight_instant(overflight)
+    if instant is None:
+        return None
+    return instant.astimezone(LOCAL_TZ)
+
+
 def empty_store() -> dict[str, Any]:
     return {"active": {}, "candidates": {}, "completed": [], "pending_verification": []}
 
@@ -1250,14 +1257,96 @@ def log(msg: str) -> None:
 
 
 class ErrorLog:
-    def __init__(self, path: Path) -> None:
+    """Rotating / aggregating technical diagnose log (not the mail audit)."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        max_bytes: int = 1_000_000,
+        keep_archives: int = 8,
+        aggregate_window_seconds: float = 300.0,
+    ) -> None:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = max(10_000, int(max_bytes))
+        self.keep_archives = max(1, int(keep_archives))
+        self.aggregate_window_seconds = float(aggregate_window_seconds)
+        self._last_key: str | None = None
+        self._last_count = 0
+        self._last_written_monotonic = 0.0
+
+    def _rotate_if_needed(self) -> None:
+        try:
+            if not self.path.is_file() or self.path.stat().st_size < self.max_bytes:
+                return
+        except OSError:
+            return
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        archive = self.path.with_name(f"{self.path.name}.{stamp}")
+        try:
+            self.path.replace(archive)
+        except OSError:
+            return
+        # Best-effort gzip via stdlib when available; leave plain archive otherwise.
+        try:
+            import gzip
+
+            gz_path = Path(str(archive) + ".gz")
+            with archive.open("rb") as src, gzip.open(gz_path, "wb") as dst:
+                while True:
+                    chunk = src.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    dst.write(chunk)
+            archive.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            pass
+        archives = sorted(
+            self.path.parent.glob(f"{self.path.name}.*"),
+            key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+            reverse=True,
+        )
+        for old in archives[self.keep_archives :]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
     def write(self, msg: str) -> None:
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(f"[{utc_now_iso()}] {msg}\n")
-        log(msg)
+        text = str(msg).strip()
+        if not text:
+            return
+        key = text.split(":", 1)[0].strip()[:160] if text else ""
+        now = time.monotonic()
+        try:
+            if (
+                key
+                and key == self._last_key
+                and (now - self._last_written_monotonic) < self.aggregate_window_seconds
+            ):
+                self._last_count += 1
+                # Suppress burst; a summary is flushed when the key changes or window ends.
+                log(text)
+                return
+            if self._last_key and self._last_count > 1:
+                summary = (
+                    f"[{utc_now_iso()}] repeated:{self._last_count} key={self._last_key!r}\n"
+                )
+                self._rotate_if_needed()
+                with self.path.open("a", encoding="utf-8") as fh:
+                    fh.write(summary)
+            self._last_key = key or None
+            self._last_count = 1
+            self._last_written_monotonic = now
+            self._rotate_if_needed()
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{utc_now_iso()}] {text}\n")
+        except OSError as exc:
+            # Never abort the poll cycle because diagnose logging failed.
+            log(f"ErrorLog write failed: {exc}")
+            return
+        log(text)
 
 
 def resolve_path(config: dict[str, Any], key: str) -> Path:
@@ -1938,6 +2027,8 @@ def new_overflight(ac: dict[str, Any]) -> dict[str, Any]:
         "triggered_rules": [],
         "created_at": now,
         "updated_at": now,
+        "last_seen_at": now,
+        "missed_polls": 0,
     }
 
 
@@ -1963,7 +2054,48 @@ def update_closest(overflight: dict[str, Any], ac: dict[str, Any]) -> None:
     overflight["callsign"] = ac.get("callsign") or overflight.get("callsign")
     overflight["registration"] = ac.get("registration") or overflight.get("registration")
     overflight["aircraft_type"] = ac.get("aircraft_type") or overflight.get("aircraft_type")
-    overflight["updated_at"] = utc_now_iso()
+    now = utc_now_iso()
+    overflight["updated_at"] = now
+    # Credible sighting: reset miss streak (legacy records may lack the fields).
+    overflight["last_seen_at"] = now
+    overflight["missed_polls"] = 0
+
+
+def missed_polls_value(record: dict[str, Any]) -> int:
+    """Safe miss counter for legacy records without ``missed_polls``."""
+    raw = record.get("missed_polls", 0)
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return max(0, raw)
+    try:
+        value = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+    return max(0, value)
+
+
+def register_adsb_miss(record: dict[str, Any]) -> int:
+    """Increment miss counter after a successful snapshot without this aircraft."""
+    next_miss = missed_polls_value(record) + 1
+    record["missed_polls"] = next_miss
+    record["updated_at"] = utc_now_iso()
+    return next_miss
+
+
+def exit_miss_polls(config: dict[str, Any]) -> int:
+    """Consecutive successful empty sightings before closing active/candidate.
+
+    Default ``3``. Bool, float, string, ``0`` and negatives fall back to the
+    default so site configs without a valid value keep working.
+    """
+    detection = config.get("detection") if isinstance(config.get("detection"), dict) else {}
+    raw = detection.get("exit_miss_polls", 3)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return 3
+    if raw < 1:
+        return 3
+    return raw
 
 
 def recently_completed(store: dict[str, Any], icao24: str, window_minutes: int) -> bool:
@@ -2886,7 +3018,10 @@ def append_email_log(
 
 
 def read_email_log_tail(email_log: Path, *, limit: int = 40) -> dict[str, Any]:
-    """Return the newest email-log lines for dashboard publishing."""
+    """Legacy helper: bounded read from EOF (no full-file ``read_text``).
+
+    Not used on the HA poll path any more. Kept for offline tooling / tests.
+    """
     limit = max(1, min(int(limit), 200))
     if not email_log.is_file():
         return {
@@ -2898,7 +3033,8 @@ def read_email_log_tail(email_log: Path, *, limit: int = 40) -> dict[str, Any]:
             "updated_at": utc_now_iso(),
         }
     try:
-        raw_lines = email_log.read_text(encoding="utf-8").splitlines()
+        lines = _read_text_file_tail_lines(email_log, limit=limit)
+        count = _count_nonempty_lines_streaming(email_log)
     except OSError as exc:
         return {
             "count": 0,
@@ -2908,16 +3044,44 @@ def read_email_log_tail(email_log: Path, *, limit: int = 40) -> dict[str, Any]:
             "path": str(email_log),
             "updated_at": utc_now_iso(),
         }
-    nonempty = [line for line in raw_lines if line.strip()]
-    tail = nonempty[-limit:]
     return {
-        "count": len(nonempty),
-        "shown": len(tail),
-        "lines": tail,
-        "text": "\n".join(tail) if tail else "_Noch keine Einträge in emails.log._",
+        "count": count,
+        "shown": len(lines),
+        "lines": lines,
+        "text": "\n".join(lines) if lines else "_Noch keine Einträge in emails.log._",
         "path": str(email_log),
         "updated_at": utc_now_iso(),
     }
+
+
+def _count_nonempty_lines_streaming(path: Path) -> int:
+    count = 0
+    with path.open("rb") as fh:
+        for raw in fh:
+            if raw.strip():
+                count += 1
+    return count
+
+
+def _read_text_file_tail_lines(path: Path, *, limit: int, block_size: int = 8192) -> list[str]:
+    """Read up to ``limit`` nonempty text lines from the end without loading the whole file."""
+    limit = max(1, int(limit))
+    size = path.stat().st_size
+    if size <= 0:
+        return []
+    collected = bytearray()
+    with path.open("rb") as fh:
+        pos = size
+        while pos > 0 and collected.count(b"\n") <= limit + 2:
+            read_size = min(block_size, pos)
+            pos -= read_size
+            fh.seek(pos)
+            collected[:0] = fh.read(read_size)
+            if pos == 0:
+                break
+    text = collected.decode("utf-8", errors="replace")
+    lines = [line for line in text.splitlines() if line.strip()]
+    return lines[-limit:]
 
 
 def format_email(
@@ -2964,7 +3128,12 @@ def send_email_complaint(config: dict[str, Any], overflight: dict[str, Any], rul
 def complete_overflight(overflight: dict[str, Any]) -> dict[str, Any]:
     finished = deepcopy(overflight)
     finished["status"] = "completed"
-    finished["overflight_end"] = utc_now_iso()
+    # End at the last credible sighting, not the final miss-poll wall clock.
+    last_seen = finished.get("last_seen_at")
+    if isinstance(last_seen, str) and last_seen.strip():
+        finished["overflight_end"] = last_seen.strip()
+    else:
+        finished["overflight_end"] = utc_now_iso()
     finished["updated_at"] = utc_now_iso()
     return finished
 
@@ -3051,10 +3220,12 @@ def process_candidates(
     seen: dict[str, dict[str, Any]],
     opensky: OpenSkyClient,
 ) -> None:
+    miss_limit = exit_miss_polls(config)
     gone: list[str] = []
     for icao24, record in list(store.get("candidates", {}).items()):
         if icao24 not in seen:
-            gone.append(icao24)
+            if register_adsb_miss(record) >= miss_limit:
+                gone.append(icao24)
             continue
         ac = seen[icao24]
         update_closest(record, ac)
@@ -3091,6 +3262,16 @@ def process_detection(
 
     current_icaos = set(seen)
     if previous_icaos is None:
+        # First successful snapshot after start: baseline only — no new entries,
+        # no miss counting. Still refresh any already-present legacy records so
+        # last_seen_at / missed_polls are initialized on a real sighting.
+        for icao24, ac in seen.items():
+            if ignore_light_aircraft_enabled(config) and is_light_aircraft(ac):
+                continue
+            if icao24 in store.get("active", {}):
+                update_closest(store["active"][icao24], ac)
+            elif icao24 in store.get("candidates", {}):
+                update_closest(store["candidates"][icao24], ac)
         muc_hint = f" · nur {muc_icao(config)}" if muc_filter_enabled(config) else ""
         light_hint = " · ohne Heli/GA" if ignore_light_aircraft_enabled(config) else ""
         log(f"INIT   {len(current_icaos)} Flugzeuge im Radius – warte auf Eintritte{muc_hint}{light_hint}")
@@ -3126,11 +3307,13 @@ def process_detection(
 
     process_candidates(config, store, seen, opensky)
 
+    miss_limit = exit_miss_polls(config)
     finished_ids: list[str] = []
     for icao24, overflight in list(store["active"].items()):
         if icao24 not in seen:
-            finalize_overflight(overflight, store, config, opensky, label="ENDE")
-            finished_ids.append(icao24)
+            if register_adsb_miss(overflight) >= miss_limit:
+                finalize_overflight(overflight, store, config, opensky, label="ENDE")
+                finished_ids.append(icao24)
 
     for icao24 in finished_ids:
         del store["active"][icao24]
@@ -3385,21 +3568,63 @@ def due_email_overflights(
     *,
     now: float | None = None,
     rng: random.Random | None = None,
+    on_decision: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Completed overflights whose delay window has elapsed and mail is pending."""
     if not emails_enabled(config):
         return []
     clock = time.time() if now is None else now
     due: list[dict[str, Any]] = []
+
+    def _decide(overflight: dict[str, Any], status: str, code: str) -> None:
+        if on_decision is None:
+            return
+        try:
+            on_decision(overflight, status=status, result_code=code)
+        except Exception:  # noqa: BLE001
+            pass
+
     for overflight in store.get("completed", []):
         if overflight.get("email_sent"):
             continue
+        # Persist retry backoff across polls / restarts.
+        retry_at = overflight.get("email_next_retry_at")
+        if retry_at:
+            try:
+                if clock < parse_iso(str(retry_at)).timestamp():
+                    continue
+            except Exception:  # noqa: BLE001
+                mark_email_processed(
+                    overflight,
+                    status="failed_terminal",
+                    sent=True,
+                )
+                overflight["email_error_code"] = "invalid_next_retry_at"
+                _decide(overflight, "failed_terminal", "invalid_next_retry_at")
+                continue
         due_at = ensure_email_due_at(overflight, config, rng=rng)
         if not due_at:
+            # Existing sticky but unparsable due stamp.
+            sticky = overflight.get("email_due_at")
+            if sticky:
+                mark_email_processed(
+                    overflight,
+                    status="failed_terminal",
+                    sent=True,
+                )
+                overflight["email_error_code"] = "invalid_email_due_at"
+                _decide(overflight, "failed_terminal", "invalid_email_due_at")
             continue
         try:
             due_ts = parse_iso(due_at).timestamp()
         except Exception:  # noqa: BLE001
+            mark_email_processed(
+                overflight,
+                status="failed_terminal",
+                sent=True,
+            )
+            overflight["email_error_code"] = "invalid_email_due_at"
+            _decide(overflight, "failed_terminal", "invalid_email_due_at")
             continue
         if clock < due_ts:
             continue
@@ -3415,18 +3640,32 @@ def process_emails(
     deliver: Any | None = None,
     state_getter: Any = None,
     rng: random.Random | None = None,
+    on_decision: Any | None = None,
 ) -> int:
     """Process due complaint mails.
 
     ``deliver(overflight, rules) -> bool`` is optional. When provided (HA path),
     True marks the flight processed; False leaves it pending for retry.
     Without ``deliver``, the CLI dry-run printer is used.
+    ``on_decision(overflight, status=..., result_code=...)`` records terminal
+    selection/suppression outcomes for the structured audit.
     """
     if not emails_enabled(config):
         return 0
     processed = 0
     getter = state_getter if state_getter is not None else _state_sink
-    for overflight in due_email_overflights(config, store, rng=rng):
+
+    def _decide(overflight: dict[str, Any], status: str, code: str) -> None:
+        if on_decision is None:
+            return
+        try:
+            on_decision(overflight, status=status, result_code=code)
+        except Exception:  # noqa: BLE001
+            pass
+
+    for overflight in due_email_overflights(
+        config, store, rng=rng, on_decision=on_decision
+    ):
         rules = evaluate_rules(config, overflight)
         overflight["triggered_rules"] = rules
         if not rules:
@@ -3435,6 +3674,7 @@ def process_emails(
                 f"(keine Regel ausgelöst)"
             )
             mark_email_processed(overflight, status="not_selected", sent=True)
+            _decide(overflight, "not_selected", "no_rules")
             processed += 1
             continue
 
@@ -3447,6 +3687,42 @@ def process_emails(
             rules=rules,
         )
         if slot_decision.action == "defer":
+            expires_raw = overflight.get("email_defer_expires_at")
+            if not expires_raw:
+                presence_cfg = _email_presence_config(config)
+                try:
+                    ttl_hours = float(presence_cfg.get("defer_expires_hours") or 12)
+                except (TypeError, ValueError):
+                    ttl_hours = 12.0
+                ttl_hours = max(0.25, min(ttl_hours, 72.0))
+                expires = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
+                overflight["email_defer_expires_at"] = expires.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
+                overflight["updated_at"] = utc_now_iso()
+                expires_raw = overflight["email_defer_expires_at"]
+            try:
+                expires_ts = parse_iso(str(expires_raw)).timestamp()
+            except Exception:  # noqa: BLE001
+                mark_email_processed(
+                    overflight,
+                    status="failed_terminal",
+                    sent=True,
+                )
+                overflight["email_error_code"] = "invalid_defer_expires_at"
+                _decide(overflight, "failed_terminal", "invalid_defer_expires_at")
+                processed += 1
+                continue
+            if time.time() >= expires_ts:
+                mark_email_processed(overflight, status="expired", sent=True)
+                overflight["email_error_code"] = "defer_expired"
+                _decide(overflight, "expired", "defer_expired")
+                processed += 1
+                log(
+                    f"MAIL EXPIRED {overflight.get('callsign') or overflight.get('icao24')} "
+                    f"({slot_decision.reason})"
+                )
+                continue
             log(
                 f"MAIL WAIT {overflight.get('callsign') or overflight.get('icao24')} "
                 f"({slot_decision.reason})"
@@ -3454,6 +3730,7 @@ def process_emails(
             continue
         if slot_decision.action == "skip" and slot_decision.reason != "slots_disabled":
             mark_email_processed(overflight, status=slot_decision.reason, sent=True)
+            _decide(overflight, "not_selected", str(slot_decision.reason or "skipped"))
             processed += 1
             log(
                 f"MAIL SKIP {overflight.get('callsign') or overflight.get('icao24')} "
@@ -3911,6 +4188,284 @@ def collect_daily_trend(
     }
 
 
+WEEKDAY_LABELS_DE = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+
+def statistics_settings(config: dict[str, Any]) -> dict[str, int]:
+    raw = config.get("statistics")
+    if not isinstance(raw, dict):
+        raw = {}
+    lookback = int(raw.get("lookback_days", 30) or 30)
+    weeks = int(raw.get("week_count", 12) or 12)
+    return {
+        "lookback_days": max(7, min(lookback, 366)),
+        "week_count": max(4, min(weeks, 52)),
+    }
+
+
+def _altitude_bucket_stats(flights: list[dict[str, Any]]) -> dict[str, Any]:
+    alts = [
+        int(o["closest_altitude_ft"])
+        for o in flights
+        if isinstance(o.get("closest_altitude_ft"), int)
+    ]
+    if not alts:
+        return {
+            "count": len(flights),
+            "alt_min_ft": None,
+            "alt_avg_ft": None,
+            "alt_max_ft": None,
+        }
+    return {
+        "count": len(flights),
+        "alt_min_ft": min(alts),
+        "alt_avg_ft": int(round(sum(alts) / len(alts))),
+        "alt_max_ft": max(alts),
+    }
+
+
+def _ha_safe_count(value: int) -> str:
+    """HA/AppDaemon drops numeric 0 in nested state attributes; keep as string."""
+    return str(int(value))
+
+
+def _iso_week_start(day: date) -> date:
+    return day - timedelta(days=day.weekday())
+
+
+def collect_corridor_breakdown(
+    config: dict[str, Any],
+    store: dict[str, Any],
+    *,
+    lookback_days: int | None = None,
+    week_count: int | None = None,
+) -> dict[str, Any]:
+    """Aggregate corridor flights by hour, weekday and ISO week for HA charts.
+
+    Uses Europe/Berlin local time of each overflight instant. Altitude stats are
+    arithmetic mean / min / max of ``closest_altitude_ft`` within each bucket.
+
+    Hour profile extras for Tagesgang charts:
+    - ``avg_per_day``: mean flights per clock-hour over the last ``days`` full
+      calendar days (excluding today)
+    - ``today_count``: flights in that clock-hour on ``today``
+    """
+    settings = statistics_settings(config)
+    days = int(lookback_days) if lookback_days is not None else settings["lookback_days"]
+    weeks = int(week_count) if week_count is not None else settings["week_count"]
+    days = max(7, min(days, 366))
+    weeks = max(4, min(weeks, 52))
+
+    today = local_today()
+    start_day = today - timedelta(days=days - 1)
+    # Hour-profile bars: mean over the last ``days`` full days (excluding today).
+    baseline_start = today - timedelta(days=days)
+    baseline_end = today - timedelta(days=1)
+    baseline_day_count = days
+    cal = calibration_settings(config)
+
+    corridor: list[dict[str, Any]] = []
+    near: list[dict[str, Any]] = []
+    for overflight in iter_store_overflights(store):
+        if not overflight_was_airborne(overflight):
+            continue
+        local_day = overflight_local_date(overflight)
+        # Include one extra day before ``start_day`` so hour averages cover ``days``
+        # full calendar days excluding today.
+        if local_day is None or local_day < baseline_start or local_day > today:
+            continue
+        if near_corridor_distance(overflight, config):
+            near.append(overflight)
+            if in_corridor(overflight, config):
+                corridor.append(overflight)
+
+    by_hour_groups: list[list[dict[str, Any]]] = [[] for _ in range(24)]
+    by_hour_baseline_groups: list[list[dict[str, Any]]] = [[] for _ in range(24)]
+    by_hour_today_groups: list[list[dict[str, Any]]] = [[] for _ in range(24)]
+    by_weekday_groups: list[list[dict[str, Any]]] = [[] for _ in range(7)]
+    # Heatmap: weekday (0=Mo … 6=So) × hour (0…23).
+    by_weekday_hour: list[list[int]] = [[0] * 24 for _ in range(7)]
+    weekday_day_counts = [0] * 7
+    cursor = start_day
+    while cursor <= today:
+        weekday_day_counts[cursor.weekday()] += 1
+        cursor += timedelta(days=1)
+
+    for overflight in corridor:
+        local_dt = overflight_local_datetime(overflight)
+        if local_dt is None:
+            continue
+        local_day = local_dt.date()
+        in_reported_window = local_day >= start_day
+        if in_reported_window:
+            by_hour_groups[local_dt.hour].append(overflight)
+            by_weekday_groups[local_dt.weekday()].append(overflight)
+            by_weekday_hour[local_dt.weekday()][local_dt.hour] += 1
+        if local_day == today:
+            by_hour_today_groups[local_dt.hour].append(overflight)
+        elif baseline_start <= local_day <= baseline_end:
+            by_hour_baseline_groups[local_dt.hour].append(overflight)
+
+    by_hour: list[dict[str, Any]] = []
+    for hour in range(24):
+        stats = _altitude_bucket_stats(by_hour_groups[hour])
+        baseline_stats = _altitude_bucket_stats(by_hour_baseline_groups[hour])
+        today_stats = _altitude_bucket_stats(by_hour_today_groups[hour])
+        avg_per_day = round(baseline_stats["count"] / baseline_day_count, 2)
+        by_hour.append(
+            {
+                # Strings: HA/AppDaemon drop numeric 0 from nested attributes.
+                "hour": _ha_safe_count(hour),
+                "label": f"{hour:02d}",
+                "count": _ha_safe_count(stats["count"]),
+                "avg_per_day": str(avg_per_day),
+                "today_count": _ha_safe_count(today_stats["count"]),
+                "alt_min_ft": stats["alt_min_ft"],
+                "alt_avg_ft": stats["alt_avg_ft"],
+                "alt_max_ft": stats["alt_max_ft"],
+                "today_alt_avg_ft": today_stats["alt_avg_ft"],
+            }
+        )
+
+    by_weekday: list[dict[str, Any]] = []
+    for weekday in range(7):
+        stats = _altitude_bucket_stats(by_weekday_groups[weekday])
+        day_n = weekday_day_counts[weekday] or 1
+        by_weekday.append(
+            {
+                "weekday": _ha_safe_count(weekday),
+                "label": WEEKDAY_LABELS_DE[weekday],
+                "avg_per_day": str(round(stats["count"] / day_n, 1)),
+                "days_in_window": _ha_safe_count(weekday_day_counts[weekday]),
+                "count": _ha_safe_count(stats["count"]),
+                "alt_min_ft": stats["alt_min_ft"],
+                "alt_avg_ft": stats["alt_avg_ft"],
+                "alt_max_ft": stats["alt_max_ft"],
+            }
+        )
+
+    # ISO weeks ending at the week that contains ``today``.
+    this_week_start = _iso_week_start(today)
+    week_starts = [
+        this_week_start - timedelta(weeks=offset) for offset in range(weeks - 1, -1, -1)
+    ]
+    by_week_groups: dict[date, list[dict[str, Any]]] = {ws: [] for ws in week_starts}
+    corridor_reported = [
+        overflight
+        for overflight in corridor
+        if (overflight_local_date(overflight) or baseline_start) >= start_day
+    ]
+    near_reported = [
+        overflight
+        for overflight in near
+        if (overflight_local_date(overflight) or baseline_start) >= start_day
+    ]
+    for overflight in corridor_reported:
+        local_day = overflight_local_date(overflight)
+        if local_day is None:
+            continue
+        week_start = _iso_week_start(local_day)
+        if week_start in by_week_groups:
+            by_week_groups[week_start].append(overflight)
+
+    by_week: list[dict[str, Any]] = []
+    for week_start in week_starts:
+        iso = week_start.isocalendar()
+        stats = _altitude_bucket_stats(by_week_groups[week_start])
+        by_week.append(
+            {
+                "week_start": week_start.isoformat(),
+                "iso_year": iso.year,
+                "iso_week": iso.week,
+                "label": f"KW{iso.week:02d}",
+                "count": _ha_safe_count(stats["count"]),
+                "alt_min_ft": stats["alt_min_ft"],
+                "alt_avg_ft": stats["alt_avg_ft"],
+                "alt_max_ft": stats["alt_max_ft"],
+            }
+        )
+
+    corridor_alt = int(cal["corridor_altitude_ft_lt"])
+    corridor_alt_label = format_altitude_ft_label(corridor_alt)
+    band_defs = [
+        (0, 5000, "0–5.000 ft"),
+        (5000, 8000, "5–8.000 ft"),
+        (8000, corridor_alt, f"8–{corridor_alt_label} ft"),
+        (corridor_alt, None, f"> {corridor_alt_label} ft"),
+    ]
+    altitude_bands: list[dict[str, Any]] = []
+    for lo, hi, label in band_defs:
+        count = 0
+        for overflight in near_reported:
+            alt = overflight.get("closest_altitude_ft")
+            if not isinstance(alt, int):
+                continue
+            if hi is None:
+                if alt >= lo:
+                    count += 1
+            elif lo <= alt < hi:
+                count += 1
+        altitude_bands.append({"label": label, "count": _ha_safe_count(count)})
+
+    overall = _altitude_bucket_stats(corridor_reported)
+    return {
+        "lookback_days": days,
+        "week_count": weeks,
+        "period_start": start_day.isoformat(),
+        "period_end": today.isoformat(),
+        "period": (
+            f"{start_day.isoformat()} – {today.isoformat()} "
+            f"({days} Tage, Europe/Berlin)"
+        ),
+        "hour_baseline_start": baseline_start.isoformat(),
+        "hour_baseline_end": baseline_end.isoformat(),
+        "hour_baseline_days": baseline_day_count,
+        "corridor_total": overall["count"],
+        "alt_min_ft": overall["alt_min_ft"],
+        "alt_avg_ft": overall["alt_avg_ft"],
+        "alt_max_ft": overall["alt_max_ft"],
+        "by_hour": by_hour,
+        "by_weekday": by_weekday,
+        "by_week": by_week,
+        # Nested ints are fine for charts (missing count ⇒ 0 in JS). Flat lists and
+        # the heatmap matrix use strings so HA/AppDaemon do not drop zeros.
+        "by_weekday_hour": [[_ha_safe_count(v) for v in row] for row in by_weekday_hour],
+        "altitude_bands": altitude_bands,
+        # Flat series for ApexCharts data_generator convenience.
+        "by_hour_count": [_ha_safe_count(row["count"]) for row in by_hour],
+        "by_hour_avg_per_day": [row["avg_per_day"] for row in by_hour],
+        "by_hour_today_count": [row["today_count"] for row in by_hour],
+        "by_hour_alt_avg": [
+            "" if row["alt_avg_ft"] is None else _ha_safe_count(row["alt_avg_ft"])
+            for row in by_hour
+        ],
+        "by_hour_labels": [row["label"] for row in by_hour],
+        "by_weekday_count": [_ha_safe_count(row["count"]) for row in by_weekday],
+        "by_weekday_avg_per_day": [str(row["avg_per_day"]) for row in by_weekday],
+        "by_weekday_alt_avg": [
+            "" if row["alt_avg_ft"] is None else _ha_safe_count(row["alt_avg_ft"])
+            for row in by_weekday
+        ],
+        "by_weekday_labels": [row["label"] for row in by_weekday],
+        "by_week_count": [_ha_safe_count(row["count"]) for row in by_week],
+        "by_week_alt_min": [
+            "" if row["alt_min_ft"] is None else _ha_safe_count(row["alt_min_ft"])
+            for row in by_week
+        ],
+        "by_week_alt_avg": [
+            "" if row["alt_avg_ft"] is None else _ha_safe_count(row["alt_avg_ft"])
+            for row in by_week
+        ],
+        "by_week_alt_max": [
+            "" if row["alt_max_ft"] is None else _ha_safe_count(row["alt_max_ft"])
+            for row in by_week
+        ],
+        "by_week_labels": [row["label"] for row in by_week],
+        "altitude_band_labels": [row["label"] for row in altitude_bands],
+        "altitude_band_counts": [_ha_safe_count(row["count"]) for row in altitude_bands],
+    }
+
+
 def run_once(
     config: dict[str, Any],
     store: dict[str, Any],
@@ -4064,3 +4619,16 @@ class OverflightMonitorRunner:
 
     def daily_trend(self, *, days: int = 30) -> dict[str, Any]:
         return collect_daily_trend(self.config, self.store, days=days)
+
+    def corridor_breakdown(
+        self,
+        *,
+        lookback_days: int | None = None,
+        week_count: int | None = None,
+    ) -> dict[str, Any]:
+        return collect_corridor_breakdown(
+            self.config,
+            self.store,
+            lookback_days=lookback_days,
+            week_count=week_count,
+        )

@@ -1,6 +1,6 @@
 # Overflight Monitor – Technikkonzept
 
-**Stand:** 04.08.2026 (`260804.07`)  
+**Stand:** 10.08.2026 (`260810.03`)
 **Zielplattform:** Home Assistant mit AppDaemon
 
 ## Architektur
@@ -15,7 +15,10 @@ bereitstellt. OpenSky dient der späteren Routen-Anreicherung.
 - Deduplication über ICAO24 und Zeitfenster
 - Persistente Speicherung (HA-`.storage`; optional SQLite deaktiviert)
 - Kontrollierter E-Mail-Versand (Master/Intern/Extern + `email_action`)
+  inkl. JSONL-Audit/Outbox (`260810.01`)
 - Dashboard- und Helper-Integration in Home Assistant
+- Archiv-Aggregation für den Reiter **Statistics**
+  (`sensor.overflight_monitor_statistics`)
 
 ## Konfigurationsprinzip
 
@@ -31,13 +34,52 @@ MUC-bezogene Regelannahmen sind **standortkalibriert** (z. B. Poing/EDDM),
 keine universelle Physik. Andere Standorte müssen die Werte neu setzen.
 Dashboard-Kennzahlen (Korridor heute, Hörbar, …) nutzen dieselben Schwellen.
 
+### Statistics-Aggregation
+
+Block `statistics` steuert Lookback und KW-Fenster:
+
+```json
+{
+  "statistics": {
+    "lookback_days": 30,
+    "week_count": 12
+  }
+}
+```
+
+`collect_corridor_breakdown` wertet abgeschlossene Korridor-Flüge
+(Europe/Berlin) aus und liefert Attribute für ApexCharts: `by_hour`,
+`by_weekday`, `by_weekday_hour` (Heatmap), `by_week` (Anzahl + Min/Mittel/Max
+Höhe) sowie `altitude_bands` für Nähe+Distanz. Flache Zähler-/Höhen-Serien
+werden als Strings publiziert (`"0"` / `""`), damit HA/AppDaemon Nullen und
+leere Werte nicht aus Listen entfernt. Der Wrapper publiziert das als
+`sensor.overflight_monitor_statistics` (State = Korridor-Gesamt im Lookback).
+Dashboard-Pfad: `/overflight-monitor/statistics`.
+
 ## Datenfluss
 
 1. ADS-B liefert Live-Positionen.
 2. Die App prüft Radius, Höhe und weitere Schwellen.
 3. Relevante Überflüge werden gespeichert.
 4. Optional werden Notifications oder E-Mails ausgelöst.
-5. Das Dashboard zeigt Zustand und Verlauf an.
+5. Das Dashboard zeigt Zustand, Verlauf und Statistics an.
+
+### ADS-B-Miss-Toleranz (`detection.exit_miss_polls`, `260810.02` / `.03`)
+
+Ein erfolgreicher, aber leerer/unvollständiger Snapshot schließt aktive Flüge
+und Kandidaten nicht sofort. Pro erfolgreichem Snapshot ohne das Flugzeug wird
+`missed_polls` erhöht; erst ab `exit_miss_polls` (Standard **3**) folgt der
+Abschluss. `overflight_end` entspricht der letzten echten Sichtung
+(`last_seen_at`), nicht dem letzten Miss-Poll. Providerfehler (Netzwerk/HTTP/
+ungültiges JSON usw.) erhöhen die Miss-Zähler nicht. `exit_miss_polls=1`
+entspricht dem früheren Sofortabschluss.
+
+**Initial-Poll** (`previous_icaos is None`, `260810.03`): bildet nur die
+ICAO-Baseline und registriert keine neuen Überflüge. Bereits vorhandene
+Active-/Candidate-Datensätze, die im Snapshot gesehen werden, werden per
+`update_closest` mit `last_seen_at` / `missed_polls=0` aktualisiert. Fehlende
+vorhandene Datensätze zählen auf dem Initial-Snapshot **keine** Misses und
+werden nicht abgeschlossen.
 
 ## Betriebsregeln
 
@@ -147,10 +189,10 @@ Der Button `input_button.overflight_monitor_hat_gestort` speichert Feedback **vo
 optionalen Mailversuch und persistiert es im HA-Archiv. Ein blockierter oder
 fehlgeschlagener Mailversand rollt Feedback nicht zurück.
 
-Hinweis: Die Helper-Storage-ID lautet weiterhin `poingair_hat_gestort`; relevant
-für AppDaemon/Dashboard ist die **entity_id**
-`input_button.overflight_monitor_hat_gestort` (Regressionstest:
-`tests/test_entity_naming.py`).
+Hinweis: Die kanonische Entity-ID ist
+`input_button.overflight_monitor_hat_gestort` (Dashboard, Example-`apps.yaml`,
+Wrapper-Default). Legacy-IDs dürfen nicht wieder auftauchen
+(`tests/test_entity_naming.py`).
 
 **Überschreibungsregel:** Erneutes Drücken am selben Flug aktualisiert Typ,
 Quelle und Zeitstempel und erhöht `manual_feedback_count`. So bleibt die
@@ -169,19 +211,39 @@ Automatischer Versand (AppDaemon/HA) folgt der Engine-Logik:
 3. mindestens eine `alert_rules`-Regel trifft zu;
 4. Freigabe-Schalter (`email.kill_switch_entity`, UI „E-Mail aktiv“) steht auf
    `on` (fail-closed);
-5. Intern- und/oder Extern-Kanal freigeschaltet;
+5. Extern freigeschaltet und/oder Intern (Test/Protokoll);
 6. Präsenz laut `email.presence` / `apps.yaml` erlaubt Versand
    (`always` oder `home_only`);
 7. Disposition `email_action`: **always > never > sample**; Sample mit
    Stunden-Quote an der **Überflugzeit** (nicht Sendezeit) — siehe
    [email-texte.md](./email-texte.md);
 8. Zeitslot vor allem für Text/Ton; Legacy-Slot-Quota nur ohne Regel-Actions;
-9. Empfänger je Kanal (Intern = Dry-Run-Ziele, Extern = Behörden-`to`);
+9. Extern = Behörden-`to`; Intern allein = `Nur Intern:`-Protokoll;
+   Extern+Intern = Behördenmail + BCC-Protokoll;
 10. Erfolg setzt `email_sent` / `email_status` sowie Slot-/Ton-Metadaten
     (keine Subject/Body-Templates am Flug).
 
 Beim Start und beim Wiedereinschalten von Master/Kanälen wird offene
 Mail-Schuld unterdrückt (`suppressed_*`) — kein Backlog-Nachversand.
+
+#### Mail-Audit und Zustellung (`260810.01`)
+
+Dauerhafte Wahrheit für Mailübergänge liegt lokal in
+`engine/email_audit.py` (Monats-JSONL + materialisierte `jobs.json`), nicht
+in Home-Assistant-Attributen:
+
+- **Journal:** append-only, schema-/typvalidiert; kaputte oder inkompatible
+  Zeilen → `external_send_blocked` (fail-closed, ohne App-Absturz).
+- **Outbox:** bei Protokollkopie wird der gerenderte Payload **vor** dem
+  externen Notify dauerhaft geschrieben; ohne erfolgreiche Outbox kein Extern.
+- **Retry:** Outbox- und Notify-Fehler teilen Backoff (`email_next_retry_at`);
+  nach `MAX_RETRY_ATTEMPTS` → `failed_terminal` (Outbox:
+  `outbox_write_retry_exhausted`).
+- **Partial:** Extern ok, Protokoll offen; Retry nur Intern aus Outbox
+  (Payload-Identität). Fehlende Outbox terminiert den Protokolljob.
+- **HA:** nur kompakte Ops-Sensoren/Attribute (kein Subject/Body/Empfänger).
+
+Zielbild und Abnahme: [email-betrieb-zielbild.md](./email-betrieb-zielbild.md).
 
 Der manuelle Button (`input_button.overflight_monitor_hat_gestort`) speichert zuerst
 subjektives Feedback am Flug (`manual_feedback_*`), danach optional Mail über

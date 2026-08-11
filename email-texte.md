@@ -1,6 +1,6 @@
 # E-Mail-Texte (Zeitslots)
 
-**Stand:** 04.08.2026 (`260804.07`)
+**Stand:** 10.08.2026 (`260810.01`)
 
 Maschinenlesbar (Git-Vorlage): `engine/email_texts.json.example`  
 Live / Site (nicht im Git): `engine/email_texts.site.json`  
@@ -9,7 +9,9 @@ Site-Config; Präsenz und Kanäle in `appdaemon/apps.yaml`.
 
 Verwandt: [technikkonzept.md](./technikkonzept.md) ·
 [projektstatus.md](./projektstatus.md) · [anforderungen.md](./anforderungen.md) ·
-[README.md](./README.md) (Releases)
+[README.md](./README.md) (Releases) ·
+[Zielbild Mailbetrieb](./email-betrieb-zielbild.md) (Audit/Retry/Outbox,
+umgesetzt `260810.01`)
 
 ## Zeitslots
 
@@ -75,7 +77,9 @@ Alle müssen greifen:
 1. `email.enabled=true`
 2. Freigabe-Schalter („E-Mail aktiv“ / `kill_switch_entity`) = **`on`**
    (fail-closed)
-3. Mindestens ein aktiver Kanal: Intern und/oder Extern (je Helper `on`)
+3. Extern-Kanal aktiv (`external_communication_entity` = **`on`**)
+   **oder** Intern-Helper allein (Test/Protokoll an dich);
+   Protokollkopie zur Behördenmail nur, wenn Intern zusätzlich **`on`**
 4. Präsenz laut `email.presence` / `apps.yaml`
    (`always` = kein Block; `home_only` = nur zuhause, sonst Defer)
 5. Delay abgelaufen (`email_due_at`, zufällig 3–10 Min nach Überflugende)
@@ -99,8 +103,23 @@ dokumentiert (kein Soft-Bug).
 verworfen; beim Wiedereinschalten kein Nachversand alter Schuld
 (`260804.01`).
 
-**Empfänger:** Intern = Dry-Run-Adressen; Extern = Behörden-`to` nur wenn
-External-Helper `on`. Protokollkopie Extern optional über Intern-Notify.
+**Empfänger:** Extern = Behörden-`to` nur wenn External-Helper `on`.
+Intern allein = Protokollkopie an dich mit Betreff-Präfix `Nur Intern:`.
+Bei Extern+Intern zusätzlich BCC-Protokollkopie (`[Protokoll Extern]`).
+
+### Kanal-Matrix (Master muss `on` sein)
+
+Dashboard-UI: Überschrift **eMail Notifier**, Kacheln
+**Master (Kill Switch)** · **Extern (Externe eMails)** · **Intern (BCC)**.
+
+| Extern | Intern | Ergebnis |
+| --- | --- | --- |
+| an | an | Behördenmail + BCC/Protokoll (`[Protokoll Extern] …`) |
+| an | aus | Nur Behördenmail (keine Kopie an dich) |
+| aus | an | Nur Test/Protokoll an dich (`Nur Intern: …`) |
+| aus | aus | Kein Versand; fällige Auto-Mails werden verworfen |
+
+Beim Wiedereinschalten von Master/Extern/Intern: **kein** Backlog-Nachversand.
 
 ## Laufzeit-Ablauf (Auto-Mail)
 
@@ -109,14 +128,14 @@ External-Helper `on`. Protokollkopie Extern optional über Intern-Notify.
 3. Präsenz → bei `home_only` und nicht zuhause: **defer**
 4. Disposition (`always`/`sample`/`never`) + Sample-Quote
 5. Slot-/Ton-Text wählen (oder `slots_disabled` ohne Text-Pick)
-6. HA-Notify je freigeschaltetem Kanal; Archiv: `email_status`, Slot-/Ton-IDs
-   — **keine** Subject/Body-Templates am Flug
+6. HA-Notify: Extern und/oder Intern-Test (`Nur Intern:`); Archiv:
+   `email_status`, Slot-/Ton-IDs — **keine** Subject/Body-Templates am Flug
 
 ## Mail-Button (manuell / Feedback)
 
 Entity: `input_button.overflight_monitor_hat_gestort`
-(Helper-Storage-ID historisch `poingair_hat_gestort` — nicht als entity_id
-verwenden). AppDaemon `email_trigger_entity` und Dashboard müssen dieselbe
+(Kanonische Entity: `input_button.overflight_monitor_hat_gestort`; Legacy-IDs sind durch `tests/test_entity_naming.py` gesperrt.)
+
 entity_id nutzen; sonst greift der Button nicht. Guard:
 `tests/test_entity_naming.py`.
 
