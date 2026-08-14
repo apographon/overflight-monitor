@@ -27,18 +27,22 @@
   },
   "filters": {
     "only_muc_related": false,
-    "ignore_light_aircraft": true
+    "ignore_light_aircraft": true,
+    "archive_excluded_aircraft": true,
+    "require_known_civil_for_email": true
   },
   "logging": {
     "track_distance_km_lt": 8
   },
   "calibration": {
-    "corridor_distance_km_lt": 8,
+    "corridor_distance_km_lt": 4,
     "corridor_altitude_ft_lt": 10000,
-    "loud_distance_km_lt": 6,
-    "loud_altitude_ft_lt": 8000,
-    "audible_distance_km_lt": 6,
-    "audible_altitude_ft_lt": 12000
+    "loud_distance_km_lt": 4,
+    "loud_altitude_ft_lt": 7000,
+    "audible_distance_km_lt": 8,
+    "audible_altitude_ft_lt": 10000,
+    "observation_distance_km_lt": 12,
+    "observation_altitude_ft_lt": 5000
   },
   "email": {
     "enabled": false,
@@ -68,8 +72,12 @@
       ]
     },
     "sampling": {
-      "probability": 1.0,
-      "max_per_slot_per_day": 3
+      "probability": 0.4,
+      "max_per_hour": 2,
+      "max_per_slot_per_day": 2,
+      "minimum_gap_minutes_min": 20,
+      "minimum_gap_minutes_max": 45,
+      "selection_seed": "overflight-monitor"
     },
     "texts_file": "email_texts.json.example",
     "slots": [
@@ -78,42 +86,48 @@
         "label": "Nachtflugverbot",
         "start_hour": 0,
         "end_hour": 6,
-        "max_emails_per_day": 5
+        "min_emails_per_day": 0,
+        "max_emails_per_day": 1
       },
       {
         "id": "morning",
         "label": "Morgen",
         "start_hour": 6,
         "end_hour": 8,
-        "max_emails_per_day": 3
+        "min_emails_per_day": 0,
+        "max_emails_per_day": 1
       },
       {
         "id": "day",
         "label": "Tag",
         "start_hour": 8,
         "end_hour": 15,
-        "max_emails_per_day": 5
+        "min_emails_per_day": 1,
+        "max_emails_per_day": 3
       },
       {
         "id": "afternoon",
         "label": "Nachmittag",
         "start_hour": 15,
         "end_hour": 18,
-        "max_emails_per_day": 4
+        "min_emails_per_day": 1,
+        "max_emails_per_day": 2
       },
       {
         "id": "evening",
         "label": "Abend",
         "start_hour": 18,
         "end_hour": 21,
-        "max_emails_per_day": 4
+        "min_emails_per_day": 1,
+        "max_emails_per_day": 2
       },
       {
         "id": "night",
         "label": "Nacht",
         "start_hour": 21,
         "end_hour": 24,
-        "max_emails_per_day": 3
+        "min_emails_per_day": 1,
+        "max_emails_per_day": 2
       }
     ],
     "footer": "Name\nAddress",
@@ -145,40 +159,20 @@
   },
   "alert_rules": [
     {
-      "name": "Reference airport departure – loud",
-      "muc_related": true,
-      "distance_km_lt": 6,
-      "altitude_ft_lt": 8000,
+      "name": "Civil aircraft – core below 7000 ft",
+      "distance_km_lt": 4,
+      "altitude_ft_lt": 7000,
+      "email_action": "sample",
+      "email_probability": 1.0,
       "email_template": "disturbed"
     },
     {
-      "name": "Reference airport departure – corridor",
-      "muc_related": true,
-      "distance_km_lt": 8,
+      "name": "Civil aircraft – core corridor",
+      "distance_km_lt": 4,
       "altitude_ft_lt": 10000,
+      "email_action": "sample",
+      "email_probability": 0.4,
       "email_template": "neutral"
-    },
-    {
-      "name": "Very close and low",
-      "distance_km_lt": 6,
-      "altitude_ft_lt": 10000,
-      "email_template": "disturbed"
-    },
-    {
-      "name": "Large aircraft close and low",
-      "distance_km_lt": 8,
-      "altitude_ft_lt": 12000,
-      "email_template": "humorous",
-      "aircraft_type_in": [
-        "A388",
-        "B748",
-        "A359",
-        "A35K",
-        "A333",
-        "B77W",
-        "B773",
-        "B789"
-      ]
     }
   ],
   "statistics": {
@@ -190,6 +184,7 @@
     "email_log": "data/emails.log",
     "email_audit": "data/email-audit",
     "error_log": "data/errors.log",
+    "poll_coverage": "data/poll-coverage.json",
 
     "track_log": "data/track.jsonl"
   }

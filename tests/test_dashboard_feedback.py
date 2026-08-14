@@ -73,6 +73,18 @@ class DashboardFeedbackCardTests(unittest.TestCase):
         self.assertIn("end: isoWeek", self.text)
         self.assertIn("rows: 8", self.text)
 
+    def test_empty_week_altitudes_are_rendered_safely(self) -> None:
+        for key in ("alt_min_ft", "alt_avg_ft", "alt_max_ft"):
+            self.assertIn(f"r.get('{key}')", self.text)
+            self.assertNotIn(f"{{% if r.{key}", self.text)
+            self.assertNotIn(f"{{{{ r.{key}", self.text)
+
+    def test_dynamic_statistics_tables_render_contiguous_markdown(self) -> None:
+        self.assertEqual(self.text.count("table.lines | join('\\n')"), 4)
+        self.assertIn("namespace(lines=[])", self.text)
+        self.assertIn("namespace(lines=['**Verteilung Stunde × Wochentag**', ''])", self.text)
+        self.assertIn("namespace(lines=['**KW-Achse:** ", self.text)
+
 
 if __name__ == "__main__":
     unittest.main()

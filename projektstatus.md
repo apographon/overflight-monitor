@@ -1,6 +1,6 @@
 # Overflight Monitor – Projektstatus
 
-**Stand:** 10.08.2026 (`260810.03`)
+**Stand:** 14.08.2026 (`260814.01`)
 **Produkt:** Overflight Monitor
 **Ziel:** Generischer Überflug-Monitor für Home Assistant
 
@@ -21,9 +21,14 @@
 - Push bewusst nicht vorgesehen; Beschwerden nur per E-Mail
 - Feedback „Hat gestört“ am Flug persistiert (`manual_feedback_*`), unabhängig
   vom Mailversand; Entity `input_button.overflight_monitor_hat_gestort`
-- **Auto-Mail-Disposition** über Regel-`email_action`
-  (`always` / `sample` / `never`, Priorität always > never > sample); Sample:
-  max. 4/h, 15‑Min-Verteilung; siehe [email-texte.md](./email-texte.md)
+- **Auto-Mail-Klassifizierung (`260814.01`)** fail-closed: Airliner und
+  Business-Flugzeuge erlaubt; Kleinflugzeug, Hubschrauber, Segler, Militär und
+  unbekannte Typen werden archiviert, aber nicht automatisch versendet
+- **Korridorregeln:** zivile Flüge unter 7.000 ft im 4-km-Core stark gewichtet,
+  restlicher Core bis 10.000 ft Stichprobe; keine Referenzflughafen-Pflicht
+- **Mail-Streuung:** sechs echte Slot-Ziele (täglich stabil zufällig),
+  20–45 Minuten gejitterter Mindestabstand und Stunden-Sicherheitsgrenze;
+  siehe [email-texte.md](./email-texte.md)
 - Live-Präsenz: `email_presence_mode: always` (kein Home-Only-Block)
 - Master „E-Mail aktiv“ + Extern/Intern fail-closed; Intern allein =
   Test/Protokoll (`Nur Intern:`); bei Extern zusätzlich BCC; bei Kanal aus
@@ -41,6 +46,12 @@
   `sensor.overflight_monitor_statistics` aggregiert Korridor-Flüge aus dem
   Archiv (Stunde, Wochentag, Heatmap, KW, Höhenbänder; Config
   `statistics.lookback_days` / `week_count`)
+- **Datenqualität (`260814.01`):** persistente ADS-B-Poll-Abdeckung mit
+  Erfolgen, Fehlern, erwarteten Polls und längster Datenlücke im Dashboard
+- **Beobachtungskorridor:** 12 km / 5.000 ft wird getrennt archiviert und
+  gezählt, löst aber keine eigene automatische Mail aus
+- Read-only Archiv-Replay für reproduzierbare Entscheidungen ohne
+  Versand, Audit oder Archivänderung
 - Arbeitsregeln: local-first + Releases/Doku bei jeder Änderung
   (`.cursor/rules/`)
 
@@ -57,12 +68,13 @@
    Neustart-Persistenz, Wrapper-Integrationstests
    (siehe `code_review_findings.md`)
 4. Folgepaket: ADS-B `seen` / `seen_pos`
-5. Prod-Deploy von `260810.03` (lokal abgeschlossen, noch nicht deployed)
+5. Prod-Deploy von `260814.01` (lokal abgeschlossen, noch nicht deployed)
 
 ## Erledigt (Auszug, lokal)
 
 | Release | Thema |
 | --- | --- |
+| `260814.01` | Replay, Klassifizierung, Korridor-/Slot-Policy, Poll-Abdeckung |
 | `260810.03` | Miss-Toleranz Bootstrap/Legacy Initial-Poll |
 | `260810.02` | ADS-B-Miss-Toleranz (`exit_miss_polls`) |
 | `260810.01` | Robuster Mailbetrieb (JSONL-Audit / Outbox / Retry) |

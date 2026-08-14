@@ -11,49 +11,31 @@
     "longitude": 0.0
   },
   "calibration": {
-    "corridor_distance_km_lt": 8,
+    "corridor_distance_km_lt": 4,
     "corridor_altitude_ft_lt": 10000,
-    "loud_distance_km_lt": 6,
-    "loud_altitude_ft_lt": 8000,
-    "audible_distance_km_lt": 6,
-    "audible_altitude_ft_lt": 12000
+    "loud_distance_km_lt": 4,
+    "loud_altitude_ft_lt": 7000,
+    "audible_distance_km_lt": 8,
+    "audible_altitude_ft_lt": 10000,
+    "observation_distance_km_lt": 12,
+    "observation_altitude_ft_lt": 5000
   },
   "alert_rules": [
     {
-      "name": "Reference airport departure – loud",
-      "muc_related": true,
-      "distance_km_lt": 6,
-      "altitude_ft_lt": 8000,
+      "name": "Civil aircraft – core below 7000 ft",
+      "distance_km_lt": 4,
+      "altitude_ft_lt": 7000,
+      "email_action": "sample",
+      "email_probability": 1.0,
       "email_template": "disturbed"
     },
     {
-      "name": "Reference airport departure – corridor",
-      "muc_related": true,
-      "distance_km_lt": 8,
+      "name": "Civil aircraft – core corridor",
+      "distance_km_lt": 4,
       "altitude_ft_lt": 10000,
+      "email_action": "sample",
+      "email_probability": 0.4,
       "email_template": "neutral"
-    },
-    {
-      "name": "Very close and low",
-      "distance_km_lt": 6,
-      "altitude_ft_lt": 10000,
-      "email_template": "disturbed"
-    },
-    {
-      "name": "Large aircraft close and low",
-      "distance_km_lt": 8,
-      "altitude_ft_lt": 12000,
-      "email_template": "humorous",
-      "aircraft_type_in": [
-        "A388",
-        "B748",
-        "A359",
-        "A35K",
-        "A333",
-        "B77W",
-        "B773",
-        "B789"
-      ]
     }
   ],
   "email": {

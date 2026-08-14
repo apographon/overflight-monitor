@@ -1,6 +1,6 @@
 # Overflight Monitor – Anforderungen
 
-**Stand:** 10.08.2026 (`260810.03`)
+**Stand:** 14.08.2026 (`260814.01`)
 **Projekt:** Überflug-Erkennung über einem konfigurierbaren Beobachtungsstandort
 **Zielplattform:** Home Assistant
 
@@ -27,6 +27,10 @@ kontrollierte E-Mails und ein „zu laut“-Feedback-Button.
 | F-11 | Statistik-Auswertung (Stunde/WD/KW/Höhe) aus Archiv | ✅ Reiter Statistics + `sensor.overflight_monitor_statistics` |
 | F-12 | Robuster Mailbetrieb (Audit, Idempotenz, Retry) | ✅ JSONL-Audit + Outbox; Zielbild [email-betrieb-zielbild.md](./email-betrieb-zielbild.md) (`260810.01`) |
 | F-13 | ADS-B-Miss-Toleranz vor Überflug-Abschluss | ✅ `detection.exit_miss_polls` (Default 3); Providerfehler zählen nicht; Initial-Poll aktualisiert Legacy-Datensätze (`260810.02`/`.03`) |
+| F-14 | Sichere Flugzeugklassifizierung für Mail | ✅ Nur bekannte zivile Airliner/Business-Flugzeuge; Kleinflugzeug/Heli/Segler/Militär/Unbekannt fail-closed (`260814.01`) |
+| F-15 | Reproduzierbarer Entscheidungs-Replay ohne Seiteneffekt | ✅ Engine-Funktion + CLI, keine Notify-/Audit-/Archivschreibpfade (`260814.01`) |
+| F-16 | ADS-B-Datenabdeckung und Lücken ausweisen | ✅ Tagesledger + Last-Run-/Dashboard-Attribute (`260814.01`) |
+| F-17 | Äußeren Niedrigflugbereich beobachten | ✅ 12 km / 5.000 ft separat gezählt, ohne eigene Mailregel (`260814.01`) |
 
 ## Nicht-funktionale Anforderungen
 
@@ -60,6 +64,9 @@ kontrollierte E-Mails und ein „zu laut“-Feedback-Button.
   nur kompakte Ops-Projektion (kein Subject/Body)
 - Detection: `detection.exit_miss_polls` (Default 3) — siehe
   [technikkonzept.md](./technikkonzept.md)
+- Mail-Geometrie: Core 4 km / 10.000 ft; unter 7.000 ft höhere
+  Auswahlwahrscheinlichkeit; sechs Slot-Ziele und gejitterter Mindestabstand
+- Poll-Qualität: `paths.poll_coverage` und Diagnoseattribute am Last-Run-Sensor
 
 ## Offene Punkte
 

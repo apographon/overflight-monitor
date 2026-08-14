@@ -461,6 +461,11 @@ views:
               |---|---:|
               | In Flughöhe gesamt | {{ state_attr('sensor.overflight_monitor_corridor','airborne_total') | default(0, true) }} |
               | Im niedrigen Korridor | {{ states('sensor.overflight_monitor_corridor') }} |
+              | davon mailberechtigt | {{ state_attr('sensor.overflight_monitor_corridor','corridor_eligible_total') | default(0, true) }} |
+              | davon ausgeschlossen | {{ state_attr('sensor.overflight_monitor_corridor','corridor_excluded_total') | default(0, true) }} |
+              | davon unbekannt | {{ state_attr('sensor.overflight_monitor_corridor','corridor_unknown_total') | default(0, true) }} |
+              | Äußerer Niedrigflugbereich (Beobachtung) | {{ state_attr('sensor.overflight_monitor_corridor','outer_low_total') | default(0, true) }} |
+              | davon mailberechtigt | {{ state_attr('sensor.overflight_monitor_corridor','outer_low_eligible_total') | default(0, true) }} |
               | davon MUC-Bezug | {{ state_attr('sensor.overflight_monitor_corridor','muc_total') | default(0, true) }} |
               | Laut | {{ state_attr('sensor.overflight_monitor_corridor','loud_total') | default(0, true) }} |
               | Hörbar | {{ state_attr('sensor.overflight_monitor_corridor','audible_total') | default(0, true) }} |
@@ -482,6 +487,12 @@ views:
               {% if rules %}{% for r in rules %}
               - {{ r }}
               {% endfor %}{% else %}_keine Regeln_{% endif %}
+
+              **Flugzeugklassifizierung**
+              {% set classes = state_attr('sensor.overflight_monitor_corridor','aircraft_classifications') %}
+              {% if classes %}{% for c in classes %}
+              - {{ c }}
+              {% endfor %}{% else %}_keine Klassifizierungsdaten_{% endif %}
             grid_options:
               columns: full
               rows: auto
@@ -675,6 +686,10 @@ views:
               | ADS-B Status | {{ adsb | default('noch nicht verfügbar', true) }} |
               | ADS-B Fehler | {{ adsb_err | default('—', true) }} |
               | ADS-B Flugzeuge | {{ state_attr('sensor.overflight_monitor_last_run', 'adsb_aircraft_count') | default('—', true) }} |
+              | ADS-B Abdeckung heute | {{ state_attr('sensor.overflight_monitor_last_run', 'adsb_coverage_percent') | default('—', true) }} % |
+              | Polls erfolgreich / erwartet | {{ state_attr('sensor.overflight_monitor_last_run', 'adsb_successful_polls') | default(0, true) }} / {{ state_attr('sensor.overflight_monitor_last_run', 'adsb_expected_polls') | default(0, true) }} |
+              | Poll-Fehler heute | {{ state_attr('sensor.overflight_monitor_last_run', 'adsb_failed_polls') | default(0, true) }} |
+              | Längste Datenlücke | {{ state_attr('sensor.overflight_monitor_last_run', 'adsb_longest_gap_seconds') | default(0, true) }} s |
               | Archiv-Einträge | {{ state_attr('sensor.overflight_monitor_last_run', 'archive_count') | default(state_attr('sensor.overflight_monitor_active', 'archive_count') | default('unbekannt', true), true) }} |
               | SQLite konfiguriert | {{ sqlite_cfg | default('unbekannt', true) }} |
               | SQLite aktiv | {{ sqlite_active | default('unbekannt', true) }} |
@@ -1000,15 +1015,17 @@ views:
               - sensor.overflight_monitor_statistics
             content: |-
               {% set rows = state_attr('sensor.overflight_monitor_statistics','by_weekday') %}
+              {% set table = namespace(lines=[]) %}
               {% if rows %}
-              | Tag | Flüge | Ø / Tag | Tage im Fenster | Ø Höhe |
-              |---|---:|---:|---:|---:|
+              {% set table.lines = ['| Tag | Flüge | Ø / Tag | Tage im Fenster | Ø Höhe |', '|---|---:|---:|---:|---:|'] %}
               {% for r in rows %}
-              | {{ r.label }} | {{ r.count }} | {{ r.avg_per_day }} | {{ r.days_in_window }} | {% if r.alt_avg_ft %}{{ r.alt_avg_ft }} ft{% else %}—{% endif %} |
+              {% set altitude = (r.get('alt_avg_ft') ~ ' ft') if r.get('alt_avg_ft') else '—' %}
+              {% set table.lines = table.lines + ['| ' ~ r.label ~ ' | ' ~ r.count ~ ' | ' ~ r.avg_per_day ~ ' | ' ~ r.days_in_window ~ ' | ' ~ altitude ~ ' |'] %}
               {% endfor %}
               {% else %}
-              _Keine Wochentag-Daten._
+              {% set table.lines = ['_Keine Wochentag-Daten._'] %}
               {% endif %}
+              {{ table.lines | join('\n') }}
             grid_options:
               columns: full
               rows: auto
@@ -1017,26 +1034,26 @@ views:
             entity_id:
               - sensor.overflight_monitor_statistics
             content: |-
-              **Verteilung Stunde × Wochentag**
-
               {% set matrix = state_attr('sensor.overflight_monitor_statistics','by_weekday_hour') %}
               {% set labels = state_attr('sensor.overflight_monitor_statistics','by_weekday_labels') %}
+              {% set table = namespace(lines=['**Verteilung Stunde × Wochentag**', '']) %}
               {% if matrix and labels %}
-              | Tag | Stunden mit Flügen (hh=Anzahl) |
-              |---|---|
+              {% set table.lines = table.lines + ['| Tag | Stunden mit Flügen (hh=Anzahl) |', '|---|---|'] %}
               {% for wi in range(labels|length) %}
-              {% set ns = namespace(bits=[]) %}
+              {% set row = namespace(bits=[]) %}
               {% for h in range(24) %}
               {% set v = matrix[wi][h] | int(0) %}
               {% if v > 0 %}
-              {% set ns.bits = ns.bits + [('{:02d}'.format(h) ~ '=' ~ (v | string))] %}
+              {% set row.bits = row.bits + [('{:02d}'.format(h) ~ '=' ~ (v | string))] %}
               {% endif %}
               {% endfor %}
-              | {{ labels[wi] }} | {% if ns.bits %}{{ ns.bits | join(' · ') }}{% else %}_keine_{% endif %} |
+              {% set hours = (row.bits | join(' · ')) if row.bits else '_keine_' %}
+              {% set table.lines = table.lines + ['| ' ~ labels[wi] ~ ' | ' ~ hours ~ ' |'] %}
               {% endfor %}
               {% else %}
-              _Keine Stunden×Wochentag-Daten (Sensor noch leer oder AppDaemon neu starten)._
+              {% set table.lines = table.lines + ['_Keine Stunden×Wochentag-Daten (Sensor noch leer oder AppDaemon neu starten)._'] %}
               {% endif %}
+              {{ table.lines | join('\n') }}
             grid_options:
               columns: full
               rows: auto
@@ -1094,16 +1111,21 @@ views:
             entity_id:
               - sensor.overflight_monitor_statistics
             content: |-
-              **KW-Achse:** {{ state_attr('sensor.overflight_monitor_statistics','by_week_labels') | join(' · ') }}
-
               {% set rows = state_attr('sensor.overflight_monitor_statistics','by_week') %}
+              {% set labels = state_attr('sensor.overflight_monitor_statistics','by_week_labels') | default([], true) %}
+              {% set table = namespace(lines=['**KW-Achse:** ' ~ (labels | join(' · ')), '']) %}
               {% if rows %}
-              | KW | Start | Flüge | Min | Mittel | Max |
-              |---|---|---:|---:|---:|---:|
+              {% set table.lines = table.lines + ['| KW | Start | Flüge | Min | Mittel | Max |', '|---|---|---:|---:|---:|---:|'] %}
               {% for r in rows %}
-              | {{ r.label }} | {{ r.week_start }} | {{ r.count }} | {% if r.alt_min_ft %}{{ r.alt_min_ft }}{% else %}—{% endif %} | {% if r.alt_avg_ft %}{{ r.alt_avg_ft }}{% else %}—{% endif %} | {% if r.alt_max_ft %}{{ r.alt_max_ft }}{% else %}—{% endif %} |
+              {% set minimum = r.get('alt_min_ft') if r.get('alt_min_ft') else '—' %}
+              {% set average = r.get('alt_avg_ft') if r.get('alt_avg_ft') else '—' %}
+              {% set maximum = r.get('alt_max_ft') if r.get('alt_max_ft') else '—' %}
+              {% set table.lines = table.lines + ['| ' ~ r.label ~ ' | ' ~ r.week_start ~ ' | ' ~ r.count ~ ' | ' ~ minimum ~ ' | ' ~ average ~ ' | ' ~ maximum ~ ' |'] %}
               {% endfor %}
+              {% else %}
+              {% set table.lines = table.lines + ['_Keine Kalenderwochen-Daten._'] %}
               {% endif %}
+              {{ table.lines | join('\n') }}
             grid_options:
               columns: full
               rows: auto
@@ -1195,15 +1217,16 @@ views:
             content: |-
               {% set labels = state_attr('sensor.overflight_monitor_statistics','altitude_band_labels') %}
               {% set counts = state_attr('sensor.overflight_monitor_statistics','altitude_band_counts') %}
+              {% set table = namespace(lines=[]) %}
               {% if labels and counts %}
-              | Band | Flüge |
-              |---|---:|
+              {% set table.lines = ['| Band | Flüge |', '|---|---:|'] %}
               {% for i in range(labels|length) %}
-              | {{ labels[i] }} | **{{ counts[i] }}** |
+              {% set table.lines = table.lines + ['| ' ~ labels[i] ~ ' | **' ~ counts[i] ~ '** |'] %}
               {% endfor %}
               {% else %}
-              _Keine Höhenband-Daten._
+              {% set table.lines = ['_Keine Höhenband-Daten._'] %}
               {% endif %}
+              {{ table.lines | join('\n') }}
             grid_options:
               columns: full
               rows: auto

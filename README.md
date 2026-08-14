@@ -91,6 +91,7 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260814.01` | Sichere Korridor-/Mailentscheidung: read-only Archiv-Replay, zentrale fail-closed Flugzeugklassifizierung (Airliner/Business erlaubt; Kleinflugzeug/Heli/Segler/Militär/Unbekannt gesperrt), zivile 4-km-Regeln ohne Flughafenbindung, echte zufällige Sechs-Slot-Ziele mit Mindestabstand, 12-km/5.000-ft-Beobachtungskorridor und persistente ADS-B-Poll-Abdeckung im Dashboard. |
 | `260810.04` | Deprecated `device_tracker.see` entfernt: Map-Slots werden jetzt nur noch per `set_state` gepflegt; Regressionstest gegen alte API ergänzt. |
 | `260810.03` | ADS-B-Miss-Toleranz Bootstrap: Legacy-Active/Candidate beim Initial-Poll (`previous_icaos=None`) per `update_closest` mit `last_seen_at`/`missed_polls=0` aktualisieren; keine Misses/Abschlüsse/Neueinträge auf dem Baseline-Snapshot. |
 | `260810.02` | ADS-B-Miss-Toleranz: aktive Flüge/Kandidaten erst nach `detection.exit_miss_polls` (Default 3) aufeinanderfolgenden erfolgreichen leeren Snapshots abschließen; `overflight_end` = letzte Sichtung; Providerfehler zählen nicht. |

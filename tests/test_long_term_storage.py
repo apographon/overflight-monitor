@@ -134,6 +134,31 @@ class LongTermStorageTests(unittest.TestCase):
             {"older-than-year", "older-than-90-days", "current"},
         )
 
+    def test_classification_and_corridor_are_updated_idempotently(self) -> None:
+        record = flight("classified", "2026-08-14T10:00:00+00:00")
+        record.update(
+            {
+                "aircraft_classification": "allowed_airliner",
+                "aircraft_classification_reason": "airliner_category:A3",
+                "aircraft_classification_rule_version": "260814.01",
+                "corridor": "core",
+            }
+        )
+        self.archive.import_records([record])
+        record["corridor"] = "outside"
+        self.archive.import_records([record])
+        with closing(sqlite3.connect(self.database)) as connection:
+            row = connection.execute(
+                """
+                SELECT classification_reason, classification_rule_version, corridor
+                FROM overflights WHERE flight_id='classified'
+                """
+            ).fetchone()
+        self.assertEqual(
+            row,
+            ("allowed_airliner:airliner_category:A3", "260814.01", "outside"),
+        )
+
     def test_import_supports_more_than_historical_sqlite_parameter_limit(self) -> None:
         records = [
             flight(f"bulk-{index}", "2026-01-01T00:00:00+00:00")

@@ -28,6 +28,9 @@
 - Audit/Retry/Outbox: [email-betrieb-zielbild.md](../email-betrieb-zielbild.md);
   Laufzeitdaten unter App-`data/email-audit/` (nicht in HA speichern)
 - Push nicht vorgesehen
+- Automatische Mails sind fail-closed nach Flugzeugklasse: zivile Airliner und
+  Business-Flugzeuge erlaubt; Kleinflugzeug, Hubschrauber, Segler, Militär und
+  unbekannte Klassifikation nur im Archiv.
 
 ## Detection (Kurz)
 
@@ -59,3 +62,8 @@ Die einzige operative Anleitung ist
 - `calibration.*` = lokale Heuristik (Standort nachkalibrieren).
 - Statistics: `statistics.lookback_days` / `week_count` → Sensor
   `sensor.overflight_monitor_statistics` und Dashboard-Reiter Statistics.
+- Read-only Replay ohne Mail/Audit/Persistenz:
+  `python3 appdaemon/replay_decisions.py ARCHIV --config .../config.site.json`;
+  gesamtes Archiv kompakt mit `--limit 0 --summary-only`.
+- Poll-Abdeckung liegt separat unter `paths.poll_coverage`; das Dashboard zeigt
+  erfolgreiche/erwartete Polls, Fehler und längste Datenlücke.

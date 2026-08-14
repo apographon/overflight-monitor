@@ -1,6 +1,9 @@
 # Code-Review-Findings
 
-Stand: 2026-08-10 (`260810.04` device_tracker.see entfernt; `260810.03`
+Stand: 2026-08-14 (`260814.01` Replay/Klassifizierung/Slot-Streuung/
+Poll-Abdeckung; Suite **209** Tests; Prod-Deploy mit gesperrter Kommunikation
+erfolgreich). Zuvor: 2026-08-10
+(`260810.04` device_tracker.see entfernt; `260810.03`
 Miss-Toleranz Bootstrap; `260810.02`
 ADS-B-Miss-Toleranz; `260810.01` Mailbetrieb laut Zielbild; Suite **196**
 Tests; Prod-Deploy offen). Zuvor: 2026-08-04
@@ -13,7 +16,7 @@ Review-Typ: vollständiges erneutes statisches Review des aktuellen Workspace,
 inklusive der seit dem ersten Review vorgenommenen Änderungen; plus gezieltes
 Defect-Review von `email.altitude_policy` (2026-07-31).  
 Git: Workspace = Clone/Worktree von `apographon/overflight-monitor`, Branch
-`main` (Stand lokal `260810.04`, uncommitted). `.cursor/` bleibt lokal und ist
+`main` (Stand lokal `260814.01`, uncommitted). `.cursor/` bleibt lokal und ist
 nicht versioniert.
 
 Das konsolidierte Zielbild für Mailaudit, kompakte HA-Entitäten, Idempotenz,
@@ -1899,6 +1902,66 @@ Der Deploy-Agent ergänzt pro Release genau einen Unterabschnitt
 `### Deployment-Validierung – <RELEASE_ID>` in diesem Abschnitt. Das
 verbindliche Todo-Schema, die Prioritäten, Monitoring-Zeitfenster und
 Evidenzstruktur stehen ausschließlich in `installation-appdaemon.md`.
+
+### Deployment-Validierung – 260814.01
+
+Der Code- und Dashboard-Deploy wurde am 14.08.2026 gemaess
+`installation-appdaemon.md` ausgefuehrt. Release-Sensor, Zielhashes,
+Site-Konfiguration, Archivintegritaet, Storage-Dashboard und 15-Minuten-Startlog
+sind unter `ha-diagnostics/deployment_validation/260814.01/` belegt. Der im
+Smoke-Test gefundene Dashboard-Fehler fuer leere Statistikwochen wurde vor
+Abschluss behoben, mit 209 Tests und direkten HA-Jinja-Renderings abgenommen
+und erneut per Dashboard-API deployt.
+
+- [ ] **[P1] Poll-Laufzeit unter das Intervall und die AppDaemon-Warnschwelle bringen**
+  - **Status:** offen
+  - **Beobachtet:** Im 15-Minuten-Smoke-Test waren 62 von 62 ADS-B-Polls
+    erfolgreich und die AppDaemon-Queue blieb bei 0. Gleichzeitig meldete
+    AppDaemon fuer alle 62 Poll-Callbacks `Excessive time spent`; gemessene
+    Laufzeiten lagen wiederholt bei etwa 12 bis 16 Sekunden und damit teils
+    ueber dem konfigurierten 15-Sekunden-Pollintervall.
+  - **Erwartet:** Ein regulaerer Poll bleibt reproduzierbar unter 10 Sekunden,
+    baut auch bei Providerlatenz keine Callback-Queue auf und behaelt die
+    dokumentierte 15-Sekunden-Abdeckung bei.
+  - **Reproduktion:** AppDaemon mit Archivbestand von mindestens 9.600
+    Datensaetzen starten, 15 Minuten Supervisor-Log sichern und
+    `Excessive time`, `Queue size` sowie Poll-Abdeckung zaehlen. Keine
+    Mail-Helper aktivieren.
+  - **Evidenz:**
+    `ha-diagnostics/deployment_validation/260814.01/appdaemon_startup_15m.log`,
+    `entity_states.json` und `deployment_summary.md`.
+  - **Auswirkung:** Steigt Provider- oder Archivlatenz weiter, koennen Polls
+    hintereinander geraten; dann werden Flugpositionen verspaetet verarbeitet
+    und Korridor-/Exit-Entscheidungen zeitlich ungenau.
+  - **Vorgeschlagene Änderung:** Poll-Profiling nach ADS-B-Abruf,
+    Routen-Enrichment, Archiv-/Statistikarbeit und HA-State-Publikation
+    aufteilen. Bereits offene Skalierungsarbeit unter
+    `P1 – Polling und Archiv-Änderungserkennung skalieren nicht für Langzeitdaten`
+    damit zusammenfuehren; keine blinde Erhoehung des Pollintervalls.
+  - **Abnahme:** Mindestens 100 aufeinanderfolgende Polls mit gleicher oder
+    groesserer Archivmenge, 0 `Excessive time`, 0 Queue-Warnungen,
+    0 ausgefallene Polls und keine geaenderte fachliche Flug-/Mailentscheidung.
+
+- [ ] **[P2] Beobachtungsfenster T+1h und T+24h nachziehen**
+  - **Status:** offen, noch nicht faellig
+  - **Beobachtet:** Das 15-Minuten-Gate ist bestanden. Das 1h-Fenster ist ab
+    14.08.2026 17:35:45 CEST, das 24h-Fenster ab 15.08.2026 16:35:45 CEST
+    vollstaendig auswertbar.
+  - **Erwartet:** Beide Zeitfenster werden aus der tatsaechlichen
+    AppDaemon-Logquelle gesichert und gegen Polling, Queue, Providerfehler,
+    Archivintegritaet, Sensoren und Kommunikationsschutz geprueft.
+  - **Reproduktion:** Zu den genannten Zeitpunkten die in
+    `installation-appdaemon.md` definierten Beobachtungslogs exportieren und
+    Archiv-/Entity-Metadaten erneut read-only erheben.
+  - **Evidenz:**
+    `ha-diagnostics/deployment_validation/260814.01/manifest.json`.
+  - **Auswirkung:** Langfristige Rueckstau-, Provider- oder Archivprobleme sind
+    durch den 15-Minuten-Smoke-Test allein nicht ausgeschlossen.
+  - **Vorgeschlagene Änderung:** Reine DevOps-Nachpruefung; keine Code- oder
+    Configaenderung ohne neues Finding.
+  - **Abnahme:** Beide Dateien sind mit realen Zeitfenstern vorhanden, Archiv
+    hat keine verlorenen IDs, Polling bleibt aktuell, Queue bleibt 0 und der
+    Guard wechselt nicht unerwartet auf `external_allow`.
 
 ### Deployment-Validierung – 2026-07-28-workspace-sync
 

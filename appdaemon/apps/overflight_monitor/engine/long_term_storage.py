@@ -76,10 +76,18 @@ def _record_values(record: dict[str, Any]) -> tuple[Any, ...]:
         None,
         None,
         _optional_bool(record.get("muc_related")),
-        None,
-        None,
-        None,
-        None,
+        _optional_bool(record.get("is_overflight")),
+        ":".join(
+            value
+            for value in (
+                str(record.get("aircraft_classification") or "").strip(),
+                str(record.get("aircraft_classification_reason") or "").strip(),
+            )
+            if value
+        )
+        or None,
+        record.get("aircraft_classification_rule_version"),
+        record.get("corridor"),
         None,
         "not_configured",
         None,
@@ -311,6 +319,9 @@ class LongTermArchive:
                         departure_icao=excluded.departure_icao,
                         arrival_icao=excluded.arrival_icao,
                         muc_related=excluded.muc_related,
+                        classification_reason=excluded.classification_reason,
+                        classification_rule_version=excluded.classification_rule_version,
+                        corridor=excluded.corridor,
                         triggered_rules_json=excluded.triggered_rules_json,
                         enrichment_status=excluded.enrichment_status,
                         enrichment_attempts=excluded.enrichment_attempts,

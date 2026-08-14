@@ -2413,6 +2413,10 @@ class OverflightMonitor(hass.Hass):
             "icao24": overflight.get("icao24"),
             "callsign": overflight.get("callsign"),
             "aircraft_type": overflight.get("aircraft_type"),
+            "aircraft_classification": overflight.get("aircraft_classification"),
+            "aircraft_classification_reason": overflight.get("aircraft_classification_reason"),
+            "automatic_email_eligible": overflight.get("automatic_email_eligible"),
+            "corridor": overflight.get("corridor"),
             "registration": overflight.get("registration"),
             "overflight_start": overflight.get("overflight_start"),
             "overflight_end": overflight.get("overflight_end"),
@@ -2635,6 +2639,7 @@ class OverflightMonitor(hass.Hass):
         self._publish_site_status()
         self._publish_email_ops()
         stats = self.runner.poll()
+        coverage = self.runner.poll_coverage_today()
         new_completed = self.runner.consume_new_completed()
         self._archive_new_completed(new_completed)
         self._process_due_emails()
@@ -2643,8 +2648,10 @@ class OverflightMonitor(hass.Hass):
         active = self.runner.active_overflights()
         for item in active:
             self.engine.ensure_muc_classification(item, self.runner.config)
+            self.engine.ensure_aircraft_classification(item, self.runner.config)
         for item in store.get("completed", []):
             self.engine.ensure_muc_classification(item, self.runner.config)
+            self.engine.ensure_aircraft_classification(item, self.runner.config)
         active_sorted = sorted(
             active,
             key=lambda item: self.engine.altitude_sort_key(
@@ -2739,6 +2746,14 @@ class OverflightMonitor(hass.Hass):
                     else len(self.runner.last_adsb_fetch.aircraft)
                 ),
                 "adsb_checked_at": getattr(self.runner, "last_adsb_fetch_at", None),
+                "adsb_source": coverage.get("source"),
+                "adsb_coverage_percent": coverage.get("coverage_percent"),
+                "adsb_expected_polls": int(coverage.get("expected_polls", 0)),
+                "adsb_observed_polls": int(coverage.get("observed_polls", 0)),
+                "adsb_successful_polls": int(coverage.get("successful_polls", 0)),
+                "adsb_failed_polls": int(coverage.get("failed_polls", 0)),
+                "adsb_longest_gap_seconds": int(coverage.get("longest_gap_seconds", 0)),
+                "adsb_error_codes": coverage.get("error_codes", {}),
                 "archive_path": str(self.archive_path),
                 "archive_count": len(store.get("completed", [])),
                 "long_term_storage_enabled": bool(
@@ -2816,6 +2831,13 @@ class OverflightMonitor(hass.Hass):
                 ),
                 "airborne_total": int(corridor["airborne_total"]),
                 "corridor_total": int(corridor["corridor_total"]),
+                "corridor_eligible_total": int(corridor["corridor_eligible_total"]),
+                "corridor_excluded_total": int(corridor["corridor_excluded_total"]),
+                "corridor_unknown_total": int(corridor["corridor_unknown_total"]),
+                "outer_low_total": int(corridor["outer_low_total"]),
+                "outer_low_eligible_total": int(corridor["outer_low_eligible_total"]),
+                "observation_distance_km_lt": float(thresholds["observation_distance_km_lt"]),
+                "observation_altitude_ft_lt": int(thresholds["observation_altitude_ft_lt"]),
                 # Keep as string so HA/AppDaemon does not drop the attribute when 0.
                 "reference_airport_icao": ref_icao,
                 "muc_total": str(int(corridor["corridor_muc"])),
@@ -2834,6 +2856,10 @@ class OverflightMonitor(hass.Hass):
                 "sectors": [f"{s['label']}: {s['count']}" for s in corridor["sectors"]],
                 "alert_rules": [
                     f"{r['name']}: {r['hits']}" for r in corridor["alert_rules"]
+                ],
+                "aircraft_classifications": [
+                    f"{row['name']}: {row['count']}"
+                    for row in corridor["aircraft_classifications"]
                 ],
                 "low_corridor_rows": corridor["low_corridor_rows"],
                 "low_corridor_traces": corridor["low_corridor_traces"],

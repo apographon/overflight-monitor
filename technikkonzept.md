@@ -1,6 +1,6 @@
 # Overflight Monitor – Technikkonzept
 
-**Stand:** 10.08.2026 (`260810.03`)
+**Stand:** 14.08.2026 (`260814.01`)
 **Zielplattform:** Home Assistant mit AppDaemon
 
 ## Architektur
@@ -29,10 +29,28 @@ Repository bleiben nur generische Basis- und Example-Dateien
 
 ### Calibration = lokale Heuristik
 
-Block `calibration` (Korridor-/Laut-/Hörbar-Schwellen Distanz×Höhe) und
-MUC-bezogene Regelannahmen sind **standortkalibriert** (z. B. Poing/EDDM),
-keine universelle Physik. Andere Standorte müssen die Werte neu setzen.
+Block `calibration` (Korridor-/Laut-/Hörbar-Schwellen Distanz×Höhe) ist
+**standortkalibriert**, keine universelle Physik. Andere Standorte müssen die
+Werte neu setzen.
 Dashboard-Kennzahlen (Korridor heute, Hörbar, …) nutzen dieselben Schwellen.
+
+Die Basis unterscheidet drei Geometrieklassen:
+
+- `core`: weniger als 4 km und unter 10.000 ft
+- `outer_low_observation`: außerhalb des Core, bis 12 km und unter 5.000 ft;
+  nur Archiv/Statistik, keine eigene Mailregel
+- `outside`: außerhalb beider Bereiche
+
+### Flugzeugklassifizierung (`260814.01`)
+
+Vor jeder automatischen Mail wird genau eine versionierte Klasse ermittelt:
+`allowed_airliner`, `allowed_business_jet`, `excluded_light_aircraft`,
+`excluded_helicopter`, `excluded_glider`, `excluded_military` oder `unknown`.
+Nur die beiden `allowed_*`-Klassen dürfen E-Mails erzeugen. Militär hat über
+`dbFlags & 1` höchste Ausschlusspriorität; Business-Typen werden vor der
+breiten ADS-B-Kategorie A2 zugelassen. Fehlende oder widersprüchliche
+Metadaten sind fail-closed (`unknown`). Alle Klassen dürfen für spätere
+Auswertungen im Roharchiv verbleiben.
 
 ### Statistics-Aggregation
 
@@ -64,6 +82,12 @@ Dashboard-Pfad: `/overflight-monitor/statistics`.
 4. Optional werden Notifications oder E-Mails ausgelöst.
 5. Das Dashboard zeigt Zustand, Verlauf und Statistics an.
 
+Der read-only Replay-Pfad `evaluate_overflight_decision` führt
+Klassifizierung, Korridor, Regeln und Stichprobenauswahl auf Kopien aus. Das
+CLI `appdaemon/replay_decisions.py` liest ein HA-Archiv, simuliert die
+Entscheidungen sequenziell und kann weder Notify noch Audit/Persistenz
+aufrufen.
+
 ### ADS-B-Miss-Toleranz (`detection.exit_miss_polls`, `260810.02` / `.03`)
 
 Ein erfolgreicher, aber leerer/unvollständiger Snapshot schließt aktive Flüge
@@ -80,6 +104,15 @@ Active-/Candidate-Datensätze, die im Snapshot gesehen werden, werden per
 `update_closest` mit `last_seen_at` / `missed_polls=0` aktualisiert. Fehlende
 vorhandene Datensätze zählen auf dem Initial-Snapshot **keine** Misses und
 werden nicht abgeschlossen.
+
+### Poll-Abdeckung (`260814.01`)
+
+`paths.poll_coverage` hält ein separates, atomar geschriebenes Tagesledger mit
+erwarteten, beobachteten, erfolgreichen und fehlgeschlagenen Polls,
+Fehlercodes sowie längster Datenlücke. Die Abdeckung berücksichtigt innerhalb
+eines laufenden Kalendertags auch verpasste 15-Sekunden-Intervalle. Sie wird
+am Last-Run-Sensor und im Diagnose-Dashboard gezeigt; niedrige Flugzahlen bei
+schlechter Abdeckung dürfen nicht als Verkehrstrend interpretiert werden.
 
 ## Betriebsregeln
 
@@ -214,13 +247,16 @@ Automatischer Versand (AppDaemon/HA) folgt der Engine-Logik:
 5. Extern freigeschaltet und/oder Intern (Test/Protokoll);
 6. Präsenz laut `email.presence` / `apps.yaml` erlaubt Versand
    (`always` oder `home_only`);
-7. Disposition `email_action`: **always > never > sample**; Sample mit
-   Stunden-Quote an der **Überflugzeit** (nicht Sendezeit) — siehe
+7. Flugzeugklassifizierung erlaubt automatische Mail (`allowed_airliner` oder
+   `allowed_business_jet`);
+8. Disposition `email_action`: **always > never > sample**; Sample mit
+   Stunden-Sicherheitsgrenze, stabilem zufälligem Slot-Tagesziel,
+   gejittertem Mindestabstand und Wahrscheinlichkeit an der **Überflugzeit** — siehe
    [email-texte.md](./email-texte.md);
-8. Zeitslot vor allem für Text/Ton; Legacy-Slot-Quota nur ohne Regel-Actions;
-9. Extern = Behörden-`to`; Intern allein = `Nur Intern:`-Protokoll;
+9. Zeitslot bestimmt außerdem Text und Ton;
+10. Extern = Behörden-`to`; Intern allein = `Nur Intern:`-Protokoll;
    Extern+Intern = Behördenmail + BCC-Protokoll;
-10. Erfolg setzt `email_sent` / `email_status` sowie Slot-/Ton-Metadaten
+11. Erfolg setzt `email_sent` / `email_status` sowie Slot-/Ton-Metadaten
     (keine Subject/Body-Templates am Flug).
 
 Beim Start und beim Wiedereinschalten von Master/Kanälen wird offene

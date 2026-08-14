@@ -103,6 +103,25 @@ class EmailSlotDecision:
     altitude_tier: str | None = None
 
 
+AircraftClassificationCode = Literal[
+    "allowed_airliner",
+    "allowed_business_jet",
+    "excluded_light_aircraft",
+    "excluded_helicopter",
+    "excluded_glider",
+    "excluded_military",
+    "unknown",
+]
+
+
+@dataclass(frozen=True)
+class AircraftClassificationDecision:
+    code: AircraftClassificationCode
+    email_allowed: bool
+    reason: str
+    rule_version: str
+
+
 AdsbFetchStatus = Literal["success", "error"]
 
 
@@ -712,13 +731,99 @@ def emails_sent_in_slot_today(
     target_day = day or local_today()
     count = 0
     for item in store.get("completed", []):
-        if not item.get("email_sent"):
+        if not _is_successful_auto_mail(item):
             continue
         if str(item.get("email_slot_id") or "") != slot_id:
             continue
         if overflight_local_date(item) == target_day:
             count += 1
     return count
+
+
+def _stable_bounded_int(material: str, minimum: int, maximum: int) -> int:
+    if maximum <= minimum:
+        return minimum
+    digest = hashlib.sha256(material.encode("utf-8")).digest()
+    return minimum + int.from_bytes(digest[:8], "big") % (maximum - minimum + 1)
+
+
+def slot_daily_target(slot: dict[str, Any], config: dict[str, Any], day: date) -> int:
+    """Stable pseudo-random daily target for one slot.
+
+    Stability across restarts is important: a restart must not redraw a quota
+    after mails have already been selected for the day.
+    """
+    maximum = slot_max_emails_per_day(slot, config)
+    try:
+        minimum = int(slot.get("min_emails_per_day", maximum))
+    except (TypeError, ValueError):
+        minimum = maximum
+    minimum = max(0, min(minimum, maximum))
+    sampling = _email_sampling_config(config)
+    seed = str(sampling.get("selection_seed") or "overflight-monitor")
+    slot_id = str(slot.get("id") or "default")
+    return _stable_bounded_int(f"{seed}|target|{day.isoformat()}|{slot_id}", minimum, maximum)
+
+
+def resolve_sample_probability(
+    config: dict[str, Any],
+    rules: list[str],
+) -> float:
+    """Return the strongest matching sample-rule probability."""
+    settings = sample_quota_settings(config)
+    probabilities: list[float] = []
+    matched = set(rules)
+    for rule in config.get("alert_rules", []):
+        if not isinstance(rule, dict) or rule.get("name") not in matched:
+            continue
+        if rule_email_action(rule) != "sample":
+            continue
+        raw = rule.get("email_probability")
+        if raw is None:
+            continue
+        try:
+            probabilities.append(max(0.0, min(1.0, float(raw))))
+        except (TypeError, ValueError):
+            continue
+    return max(probabilities, default=float(settings["probability"]))
+
+
+def sample_minimum_gap_minutes(
+    config: dict[str, Any],
+    overflight: dict[str, Any],
+    slot_id: str,
+) -> int:
+    sampling = _email_sampling_config(config)
+    try:
+        minimum = max(0, int(sampling.get("minimum_gap_minutes_min", 20)))
+        maximum = max(minimum, int(sampling.get("minimum_gap_minutes_max", 45)))
+    except (TypeError, ValueError):
+        minimum, maximum = 20, 45
+    seed = str(sampling.get("selection_seed") or "overflight-monitor")
+    flight_id = str(overflight.get("id") or overflight.get("icao24") or "unknown")
+    return _stable_bounded_int(f"{seed}|gap|{slot_id}|{flight_id}", minimum, maximum)
+
+
+def minutes_since_latest_sample_in_slot(
+    store: dict[str, Any],
+    config: dict[str, Any],
+    slot_id: str,
+    when: datetime,
+) -> float | None:
+    latest: datetime | None = None
+    for item in store.get("completed", []):
+        if not _is_successful_auto_mail(item) or not _sample_band_mail(item, config):
+            continue
+        if str(item.get("email_slot_id") or "") != slot_id:
+            continue
+        item_when = overflight_email_when(item)
+        if item_when is None or item_when > when:
+            continue
+        if latest is None or item_when > latest:
+            latest = item_when
+    if latest is None:
+        return None
+    return max(0.0, (when - latest).total_seconds() / 60.0)
 
 
 def _is_successful_auto_mail(item: dict[str, Any]) -> bool:
@@ -874,6 +979,16 @@ def prepare_slot_email(
     Empty ``email.slots`` still enforces rule/altitude disposition (never must
     not slip through as ``slots_disabled``).
     """
+    if email_aircraft_classification_enabled(config):
+        aircraft = ensure_aircraft_classification(overflight, config)
+        if not aircraft.email_allowed:
+            reason = (
+                "aircraft_unknown"
+                if aircraft.code == "unknown"
+                else f"aircraft_{aircraft.code}"
+            )
+            return EmailSlotDecision(action="skip", reason=reason)
+
     presence = evaluate_presence_policy(config, state_getter=state_getter)
     if not presence.allowed:
         if presence.terminal:
@@ -908,26 +1023,6 @@ def prepare_slot_email(
                     reason="hour_quota",
                     altitude_tier=disposition,
                 )
-            if (
-                emails_sent_sample_in_distribute_bucket(
-                    store,
-                    config,
-                    when,
-                    settings["distribute_minutes"],
-                )
-                >= 1
-            ):
-                return EmailSlotDecision(
-                    action="skip",
-                    reason="distribute_bucket",
-                    altitude_tier=disposition,
-                )
-            if picker.random() >= settings["probability"]:
-                return EmailSlotDecision(
-                    action="skip",
-                    reason="sample_miss",
-                    altitude_tier=disposition,
-                )
         # disposition == "always": fall through
     elif enforce_disposition and altitude_policy_enabled(config) and not use_rule_actions:
         # Legacy altitude-band policy
@@ -952,26 +1047,6 @@ def prepare_slot_email(
                     reason="hour_quota",
                     altitude_tier=disposition,
                 )
-            if (
-                emails_sent_sample_in_distribute_bucket(
-                    store,
-                    config,
-                    when,
-                    settings["distribute_minutes"],
-                )
-                >= 1
-            ):
-                return EmailSlotDecision(
-                    action="skip",
-                    reason="distribute_bucket",
-                    altitude_tier=disposition,
-                )
-            if picker.random() >= settings["probability"]:
-                return EmailSlotDecision(
-                    action="skip",
-                    reason="sample_miss",
-                    altitude_tier=disposition,
-                )
 
     if not _email_slots(config):
         return EmailSlotDecision(
@@ -985,6 +1060,52 @@ def prepare_slot_email(
         return EmailSlotDecision(action="skip", reason="no_slot")
 
     slot_id = str(slot.get("id") or "").strip() or "default"
+
+    if enforce_disposition and disposition == "sample":
+        target_day = now_day or when.astimezone(LOCAL_TZ).date()
+        target = slot_daily_target(slot, config, target_day)
+        if emails_sent_in_slot_today(store, slot_id, target_day) >= target:
+            return EmailSlotDecision(
+                action="skip",
+                reason="slot_quota",
+                slot_id=slot_id,
+                altitude_tier=disposition,
+            )
+        sampling = _email_sampling_config(config)
+        if "minimum_gap_minutes_min" in sampling or "minimum_gap_minutes_max" in sampling:
+            required_gap = sample_minimum_gap_minutes(config, overflight, slot_id)
+            elapsed = minutes_since_latest_sample_in_slot(store, config, slot_id, when)
+            if elapsed is not None and elapsed < required_gap:
+                return EmailSlotDecision(
+                    action="skip",
+                    reason="minimum_gap",
+                    slot_id=slot_id,
+                    altitude_tier=disposition,
+                )
+        elif (
+            emails_sent_sample_in_distribute_bucket(
+                store,
+                config,
+                when,
+                sample_quota_settings(config)["distribute_minutes"],
+            )
+            >= 1
+        ):
+            # Compatibility for older site configs until they opt into jittered gaps.
+            return EmailSlotDecision(
+                action="skip",
+                reason="distribute_bucket",
+                slot_id=slot_id,
+                altitude_tier=disposition,
+            )
+        probability = resolve_sample_probability(config, matched_rules)
+        if picker.random() >= probability:
+            return EmailSlotDecision(
+                action="skip",
+                reason="sample_miss",
+                slot_id=slot_id,
+                altitude_tier=disposition,
+            )
 
     if (
         enforce_disposition
@@ -1151,8 +1272,14 @@ AIRCRAFT_TYPES: dict[str, tuple[str, str]] = {
     "R44": ("Robinson", "R44"),
 }
 
-LIGHT_AIRCRAFT_CATEGORIES = frozenset({"A1", "A2", "B4", "A7"})
-IGNORED_AIRCRAFT_TYPES = frozenset(
+AIRCRAFT_CLASSIFICATION_RULE_VERSION = "260814.01"
+MILITARY_DB_FLAG = 1
+AIRLINER_CATEGORIES = frozenset({"A3", "A4", "A5"})
+LIGHT_AIRCRAFT_CATEGORIES = frozenset({"A1", "A2", "B2", "B3", "B4", "B6", "B7"})
+HELICOPTER_CATEGORIES = frozenset({"A7"})
+GLIDER_CATEGORIES = frozenset({"B1"})
+
+HELICOPTER_AIRCRAFT_TYPES = frozenset(
     {
         "EC35",
         "EC45",
@@ -1161,22 +1288,107 @@ IGNORED_AIRCRAFT_TYPES = frozenset(
         "R44",
         "AS50",
         "B06",
-        "SR22",
-        "SF25",
-        "C25B",
-        "C56X",
-        "C68A",
-        "BE9L",
+    }
+)
+GLIDER_AIRCRAFT_TYPES = frozenset({"DIMO", "ECHO", "GLID", "SF25"})
+BUSINESS_AIRCRAFT_TYPES = frozenset(
+    {
         "BE20",
+        "BE30",
+        "BE9L",
+        "B350",
+        "C25A",
+        "C25B",
+        "C25C",
+        "C510",
+        "C525",
+        "C550",
+        "C560",
+        "C56X",
+        "C650",
+        "C680",
+        "C68A",
+        "C700",
+        "C750",
+        "CL30",
+        "CL35",
+        "CL60",
+        "E50P",
         "E55P",
-        "ECHO",
-        "GLID",
-        "DR40",
-        "P28A",
+        "E35L",
+        "E45X",
+        "E545",
+        "E550",
+        "F2TH",
+        "F900",
+        "FA50",
+        "FA7X",
+        "FA8X",
+        "G150",
+        "G280",
+        "GL5T",
+        "GL6T",
+        "GL7T",
+        "GLF2",
+        "GLF3",
+        "GLF4",
+        "GLF5",
+        "GLF6",
+        "GLEX",
+        "H25B",
+        "HDJT",
+        "LJ31",
+        "LJ35",
+        "LJ40",
+        "LJ45",
+        "LJ55",
+        "LJ60",
+        "P180",
+        "PC12",
+        "PC24",
+    }
+)
+LIGHT_AIRCRAFT_TYPES = frozenset(
+    {
+        "A210",
+        "AA5",
+        "BREZ",
+        "C152",
         "C172",
+        "C182",
+        "C210",
         "DA40",
         "DA42",
+        "DR40",
+        "DV20",
+        "FDCT",
+        "G3",
+        "GX",
+        "LNC2",
+        "P28A",
+        "P28R",
+        "SR22",
+        "SIRA",
+        "TOBA",
     }
+)
+MILITARY_AIRCRAFT_TYPES = frozenset({"A400", "C130", "C30J", "EUFI", "F16", "F18", "TOR"})
+
+# Known commercial types are only needed when the ADS-B category is absent.
+# Category A3-A5 remains the primary, broader airliner signal.
+COMMERCIAL_AIRCRAFT_TYPES = frozenset(
+    set(AIRCRAFT_TYPES)
+    - set(BUSINESS_AIRCRAFT_TYPES)
+    - set(LIGHT_AIRCRAFT_TYPES)
+    - set(HELICOPTER_AIRCRAFT_TYPES)
+    - set(GLIDER_AIRCRAFT_TYPES)
+)
+
+# Backward-compatible name for callers that only need the old yes/no filter.
+IGNORED_AIRCRAFT_TYPES = frozenset(
+    set(LIGHT_AIRCRAFT_TYPES)
+    | set(HELICOPTER_AIRCRAFT_TYPES)
+    | set(GLIDER_AIRCRAFT_TYPES)
 )
 
 
@@ -1356,6 +1568,137 @@ def resolve_path(config: dict[str, Any], key: str) -> Path:
         path = PROJECT_DIR / path
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+class PollCoverageTracker:
+    """Small persisted daily ADS-B availability ledger."""
+
+    VERSION = 1
+
+    def __init__(self, path: Path, poll_interval_seconds: int, *, source: str = "adsb.lol") -> None:
+        self.path = Path(path)
+        self.poll_interval_seconds = max(1, int(poll_interval_seconds))
+        self.source = source
+        self.data = self._load()
+
+    def _empty(self) -> dict[str, Any]:
+        return {
+            "version": self.VERSION,
+            "source": self.source,
+            "poll_interval_seconds": self.poll_interval_seconds,
+            "last_poll_at": None,
+            "last_success_at": None,
+            "days": {},
+        }
+
+    def _load(self) -> dict[str, Any]:
+        if not self.path.is_file():
+            return self._empty()
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return self._empty()
+        if not isinstance(payload, dict) or payload.get("version") != self.VERSION:
+            return self._empty()
+        payload.setdefault("days", {})
+        payload["source"] = self.source
+        payload["poll_interval_seconds"] = self.poll_interval_seconds
+        return payload
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        serialized = json.dumps(self.data, indent=2, ensure_ascii=False) + "\n"
+        temp_path: Path | None = None
+        try:
+            fd, raw_temp = tempfile.mkstemp(
+                prefix=f".{self.path.name}.", suffix=".tmp", dir=self.path.parent
+            )
+            temp_path = Path(raw_temp)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(serialized)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, self.path)
+            temp_path = None
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _day_entry(days: dict[str, Any], day_key: str) -> dict[str, Any]:
+        entry = days.setdefault(
+            day_key,
+            {
+                "expected_polls": 0,
+                "observed_polls": 0,
+                "successful_polls": 0,
+                "failed_polls": 0,
+                "longest_gap_seconds": 0,
+                "error_codes": {},
+            },
+        )
+        return entry
+
+    def record(self, result: AdsbFetchResult, *, at: datetime | None = None) -> dict[str, Any]:
+        instant = (at or utc_now()).astimezone(timezone.utc)
+        day_key = instant.astimezone(LOCAL_TZ).date().isoformat()
+        days = self.data.setdefault("days", {})
+        entry = self._day_entry(days, day_key)
+
+        expected_increment = 1
+        previous_raw = self.data.get("last_poll_at")
+        if previous_raw:
+            try:
+                previous = parse_iso(str(previous_raw))
+                if previous.astimezone(LOCAL_TZ).date().isoformat() == day_key:
+                    elapsed = max(0.0, (instant - previous).total_seconds())
+                    expected_increment = max(1, int(round(elapsed / self.poll_interval_seconds)))
+            except (TypeError, ValueError):
+                pass
+        entry["expected_polls"] = int(entry.get("expected_polls", 0)) + expected_increment
+        entry["observed_polls"] = int(entry.get("observed_polls", 0)) + 1
+
+        previous_success_raw = self.data.get("last_success_at")
+        if previous_success_raw:
+            try:
+                gap = max(0, int((instant - parse_iso(str(previous_success_raw))).total_seconds()))
+                entry["longest_gap_seconds"] = max(
+                    int(entry.get("longest_gap_seconds", 0)), gap
+                )
+            except (TypeError, ValueError):
+                pass
+
+        if result.ok:
+            entry["successful_polls"] = int(entry.get("successful_polls", 0)) + 1
+            self.data["last_success_at"] = instant.strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            entry["failed_polls"] = int(entry.get("failed_polls", 0)) + 1
+            code = str(result.error_code or "unknown")
+            codes = entry.setdefault("error_codes", {})
+            codes[code] = int(codes.get(code, 0)) + 1
+
+        self.data["last_poll_at"] = instant.strftime("%Y-%m-%dT%H:%M:%SZ")
+        for old_day in sorted(days)[:-90]:
+            days.pop(old_day, None)
+        self._save()
+        return self.summary(day_key)
+
+    def summary(self, day: date | str | None = None) -> dict[str, Any]:
+        day_key = day.isoformat() if isinstance(day, date) else str(day or local_today().isoformat())
+        entry = dict(self.data.get("days", {}).get(day_key, {}))
+        expected = int(entry.get("expected_polls", 0))
+        successful = int(entry.get("successful_polls", 0))
+        entry.update(
+            {
+                "day": day_key,
+                "source": self.source,
+                "poll_interval_seconds": self.poll_interval_seconds,
+                "coverage_percent": round(100.0 * successful / expected, 1) if expected else None,
+                "last_poll_at": self.data.get("last_poll_at"),
+                "last_success_at": self.data.get("last_success_at"),
+            }
+        )
+        return entry
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -1975,12 +2318,18 @@ def normalize_aircraft(ac: dict[str, Any], config: dict[str, Any] | None = None)
     if baro_rate is None:
         baro_rate = ac.get("geom_rate")
     climb_rate_fpm = float(baro_rate) if isinstance(baro_rate, (int, float)) else None
+    raw_db_flags = ac.get("dbFlags")
+    try:
+        db_flags = int(raw_db_flags) if raw_db_flags is not None else None
+    except (TypeError, ValueError):
+        db_flags = None
     return {
         "icao24": icao24,
         "callsign": callsign,
         "registration": (ac.get("r") or "").strip(),
         "aircraft_type": (ac.get("t") or "").strip(),
         "category": (ac.get("category") or "").strip(),
+        "db_flags": db_flags,
         "latitude": lat,
         "longitude": lon,
         "altitude_ft": altitude_ft,
@@ -1999,6 +2348,7 @@ def new_overflight(ac: dict[str, Any]) -> dict[str, Any]:
         "registration": ac["registration"],
         "aircraft_type": ac["aircraft_type"],
         "category": ac["category"],
+        "db_flags": ac.get("db_flags"),
         "status": "active",
         "overflight_start": now,
         "overflight_end": None,
@@ -2054,6 +2404,9 @@ def update_closest(overflight: dict[str, Any], ac: dict[str, Any]) -> None:
     overflight["callsign"] = ac.get("callsign") or overflight.get("callsign")
     overflight["registration"] = ac.get("registration") or overflight.get("registration")
     overflight["aircraft_type"] = ac.get("aircraft_type") or overflight.get("aircraft_type")
+    overflight["category"] = ac.get("category") or overflight.get("category")
+    if ac.get("db_flags") is not None:
+        overflight["db_flags"] = ac["db_flags"]
     now = utc_now_iso()
     overflight["updated_at"] = now
     # Credible sighting: reset miss streak (legacy records may lack the fields).
@@ -2174,8 +2527,13 @@ def register_overflight_entry(
     label: str = "NEU",
 ) -> None:
     record = new_overflight(ac)
-    if ignore_light_aircraft_enabled(config) and is_light_aircraft(record):
+    if (
+        ignore_light_aircraft_enabled(config)
+        and not archive_excluded_aircraft_enabled(config)
+        and is_light_aircraft(record)
+    ):
         return
+    ensure_aircraft_classification(record, config)
     if muc_filter_enabled(config):
         ensure_muc_classification(record, config)
         if record.get("muc_related") is False:
@@ -2201,12 +2559,109 @@ def ignore_light_aircraft_enabled(config: dict[str, Any]) -> bool:
     return bool(config.get("filters", {}).get("ignore_light_aircraft", True))
 
 
+def archive_excluded_aircraft_enabled(config: dict[str, Any]) -> bool:
+    """Keep excluded aircraft for analysis while suppressing their emails."""
+    return bool(config.get("filters", {}).get("archive_excluded_aircraft", False))
+
+
+def email_aircraft_classification_enabled(config: dict[str, Any]) -> bool:
+    return bool(config.get("filters", {}).get("require_known_civil_for_email", False))
+
+
+def _configured_aircraft_types(config: dict[str, Any], key: str) -> set[str]:
+    raw = config.get("filters", {}).get(key, [])
+    if isinstance(raw, str):
+        raw = re.split(r"[,;\s]+", raw)
+    if not isinstance(raw, (list, tuple, set)):
+        return set()
+    return {str(value).strip().upper() for value in raw if str(value).strip()}
+
+
+def classify_aircraft(
+    record: dict[str, Any],
+    config: dict[str, Any] | None = None,
+) -> AircraftClassificationDecision:
+    """Classify an aircraft for automatic email eligibility.
+
+    The order is deliberately fail-closed: military/rotor/glider exclusions
+    win, explicit business types win over the broad A2 light category, and
+    incomplete metadata remains ``unknown``.
+    """
+    config = config or {}
+    ac_type = str(record.get("aircraft_type") or "").strip().upper()
+    category = str(record.get("category") or "").strip().upper()
+    callsign = str(record.get("callsign") or "").strip().upper()
+    try:
+        db_flags = int(record.get("db_flags") or 0)
+    except (TypeError, ValueError):
+        db_flags = 0
+
+    military_types = set(MILITARY_AIRCRAFT_TYPES) | _configured_aircraft_types(
+        config, "military_aircraft_types"
+    )
+    helicopter_types = set(HELICOPTER_AIRCRAFT_TYPES) | _configured_aircraft_types(
+        config, "helicopter_aircraft_types"
+    )
+    glider_types = set(GLIDER_AIRCRAFT_TYPES) | _configured_aircraft_types(
+        config, "glider_aircraft_types"
+    )
+    business_types = set(BUSINESS_AIRCRAFT_TYPES) | _configured_aircraft_types(
+        config, "business_aircraft_types"
+    )
+    light_types = set(LIGHT_AIRCRAFT_TYPES) | _configured_aircraft_types(
+        config, "light_aircraft_types"
+    )
+    airliner_types = set(COMMERCIAL_AIRCRAFT_TYPES) | _configured_aircraft_types(
+        config, "commercial_aircraft_types"
+    )
+
+    def result(code: AircraftClassificationCode, reason: str) -> AircraftClassificationDecision:
+        return AircraftClassificationDecision(
+            code=code,
+            email_allowed=code in {"allowed_airliner", "allowed_business_jet"},
+            reason=reason,
+            rule_version=AIRCRAFT_CLASSIFICATION_RULE_VERSION,
+        )
+
+    if db_flags & MILITARY_DB_FLAG:
+        return result("excluded_military", "db_flags_military")
+    if ac_type and ac_type in military_types:
+        return result("excluded_military", f"military_type:{ac_type}")
+    if category in HELICOPTER_CATEGORIES or ac_type in helicopter_types:
+        return result("excluded_helicopter", f"rotor:{category or ac_type}")
+    if category in GLIDER_CATEGORIES or ac_type in glider_types:
+        return result("excluded_glider", f"glider:{category or ac_type}")
+    if ac_type and ac_type in business_types:
+        return result("allowed_business_jet", f"business_type:{ac_type}")
+    if category in LIGHT_AIRCRAFT_CATEGORIES or ac_type in light_types:
+        return result("excluded_light_aircraft", f"light:{category or ac_type}")
+    if category in AIRLINER_CATEGORIES:
+        return result("allowed_airliner", f"airliner_category:{category}")
+    if ac_type and ac_type in airliner_types:
+        return result("allowed_airliner", f"commercial_type:{ac_type}")
+    if len(callsign) >= 3 and callsign[:3] in AIRLINE_NAMES:
+        return result("allowed_airliner", f"airline_callsign:{callsign[:3]}")
+    return result("unknown", "insufficient_metadata")
+
+
+def ensure_aircraft_classification(
+    record: dict[str, Any],
+    config: dict[str, Any],
+) -> AircraftClassificationDecision:
+    decision = classify_aircraft(record, config)
+    record["aircraft_classification"] = decision.code
+    record["aircraft_classification_reason"] = decision.reason
+    record["aircraft_classification_rule_version"] = decision.rule_version
+    record["automatic_email_eligible"] = decision.email_allowed
+    return decision
+
+
 def is_light_aircraft(record: dict[str, Any]) -> bool:
-    category = (record.get("category") or "").strip().upper()
-    if category in LIGHT_AIRCRAFT_CATEGORIES:
-        return True
-    ac_type = (record.get("aircraft_type") or "").strip().upper()
-    return ac_type in IGNORED_AIRCRAFT_TYPES
+    return classify_aircraft(record).code in {
+        "excluded_light_aircraft",
+        "excluded_helicopter",
+        "excluded_glider",
+    }
 
 
 def reference_airport_settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -2318,8 +2773,14 @@ _EMAIL_STATUS_SKIP = frozenset(
         "altitude_high",
         "hour_quota",
         "distribute_bucket",
+        "minimum_gap",
         "no_altitude",
         "rule_never",
+        "aircraft_unknown",
+        "aircraft_excluded_light_aircraft",
+        "aircraft_excluded_helicopter",
+        "aircraft_excluded_glider",
+        "aircraft_excluded_military",
     }
 )
 _EMAIL_STATUS_AWAITING = frozenset({"queued", "pending", "selected"})
@@ -2358,8 +2819,14 @@ def alert_unreported_reason(overflight: dict[str, Any]) -> str:
         "altitude_high": "zu hoch",
         "hour_quota": "Stunden-Quote",
         "distribute_bucket": "Stunden-Verteilung",
+        "minimum_gap": "Zufallsabstand",
         "no_altitude": "keine Höhe",
         "rule_never": "Regel ohne Mail",
+        "aircraft_unknown": "Flugzeugtyp unbekannt",
+        "aircraft_excluded_light_aircraft": "Kleinflugzeug",
+        "aircraft_excluded_helicopter": "Hubschrauber",
+        "aircraft_excluded_glider": "Segelflugzeug",
+        "aircraft_excluded_military": "Militärflugzeug",
     }
     return labels.get(status, status.replace("_", " "))
 
@@ -3156,6 +3623,8 @@ def finalize_overflight(
     label: str = "ENDE",
 ) -> None:
     finished = overflight if overflight.get("overflight_end") else complete_overflight(overflight)
+    ensure_aircraft_classification(finished, config)
+    finished["corridor"] = classify_corridor(finished, config)
     ensure_muc_classification(finished, config)
     if not overflight_was_airborne(finished):
         log(f"SKIP   {format_trace(finished, ac)} (nur Boden, verworfen)")
@@ -3266,20 +3735,32 @@ def process_detection(
         # no miss counting. Still refresh any already-present legacy records so
         # last_seen_at / missed_polls are initialized on a real sighting.
         for icao24, ac in seen.items():
-            if ignore_light_aircraft_enabled(config) and is_light_aircraft(ac):
+            if (
+                ignore_light_aircraft_enabled(config)
+                and not archive_excluded_aircraft_enabled(config)
+                and is_light_aircraft(ac)
+            ):
                 continue
             if icao24 in store.get("active", {}):
                 update_closest(store["active"][icao24], ac)
             elif icao24 in store.get("candidates", {}):
                 update_closest(store["candidates"][icao24], ac)
         muc_hint = f" · nur {muc_icao(config)}" if muc_filter_enabled(config) else ""
-        light_hint = " · ohne Heli/GA" if ignore_light_aircraft_enabled(config) else ""
+        light_hint = (
+            " · Heli/GA nur Archiv"
+            if archive_excluded_aircraft_enabled(config)
+            else " · ohne Heli/GA"
+        ) if ignore_light_aircraft_enabled(config) else ""
         log(f"INIT   {len(current_icaos)} Flugzeuge im Radius – warte auf Eintritte{muc_hint}{light_hint}")
         return current_icaos
 
     active_logs: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for icao24, ac in seen.items():
-        if ignore_light_aircraft_enabled(config) and is_light_aircraft(ac):
+        if (
+            ignore_light_aircraft_enabled(config)
+            and not archive_excluded_aircraft_enabled(config)
+            and is_light_aircraft(ac)
+        ):
             if icao24 in store["active"]:
                 del store["active"][icao24]
             continue
@@ -3799,6 +4280,14 @@ def calibration_settings(config: dict[str, Any]) -> dict[str, float | int]:
         "loud_altitude_ft_lt": cal.get("loud_altitude_ft_lt", 8000),
         "audible_distance_km_lt": cal.get("audible_distance_km_lt", 6),
         "audible_altitude_ft_lt": cal.get("audible_altitude_ft_lt", 12000),
+        "observation_distance_km_lt": cal.get(
+            "observation_distance_km_lt",
+            cal.get("audible_far_distance_km_lt", 12),
+        ),
+        "observation_altitude_ft_lt": cal.get(
+            "observation_altitude_ft_lt",
+            cal.get("audible_far_altitude_ft_lt", 5000),
+        ),
     }
 
 
@@ -3853,6 +4342,79 @@ def in_corridor(overflight: dict[str, Any], config: dict[str, Any]) -> bool:
         return False
     alt = overflight.get("closest_altitude_ft")
     return isinstance(alt, int) and alt < cal["corridor_altitude_ft_lt"]
+
+
+def classify_corridor(overflight: dict[str, Any], config: dict[str, Any]) -> str:
+    """Return core, outer-low observation, or outside.
+
+    ``outer_low_observation`` is intentionally analytics-only. Email
+    eligibility is still determined exclusively by alert rules.
+    """
+    if in_corridor(overflight, config):
+        return "core"
+    cal = calibration_settings(config)
+    dist = overflight.get("closest_distance_km")
+    alt = overflight.get("closest_altitude_ft")
+    if (
+        overflight_was_airborne(overflight)
+        and isinstance(dist, (int, float))
+        and float(dist) <= float(cal["observation_distance_km_lt"])
+        and isinstance(alt, int)
+        and alt < int(cal["observation_altitude_ft_lt"])
+    ):
+        return "outer_low_observation"
+    return "outside"
+
+
+def evaluate_overflight_decision(
+    config: dict[str, Any],
+    store: dict[str, Any],
+    overflight: dict[str, Any],
+    *,
+    seed: Any = 0,
+    state_getter: Any = None,
+) -> dict[str, Any]:
+    """Pure replay of classification, corridor, rules and mail selection.
+
+    The input record and store are never modified. No delivery, audit write or
+    archive persistence is reachable from this function.
+    """
+    candidate = deepcopy(overflight)
+    classification = ensure_aircraft_classification(candidate, config)
+    corridor = classify_corridor(candidate, config)
+    candidate["corridor"] = corridor
+    rules = evaluate_rules(config, candidate)
+    if rules:
+        decision = prepare_slot_email(
+            config,
+            store,
+            candidate,
+            state_getter=state_getter,
+            rng=random.Random(seed),
+            rules=rules,
+        )
+    else:
+        decision = EmailSlotDecision(action="skip", reason="no_rules")
+    disposition = resolve_email_disposition(config, rules) if rules else "never"
+    return {
+        "flight_id": candidate.get("id"),
+        "icao24": candidate.get("icao24"),
+        "callsign": candidate.get("callsign"),
+        "aircraft_type": candidate.get("aircraft_type"),
+        "category": candidate.get("category"),
+        "aircraft_classification": classification.code,
+        "classification_reason": classification.reason,
+        "classification_rule_version": classification.rule_version,
+        "automatic_email_eligible": classification.email_allowed,
+        "corridor": corridor,
+        "matched_rules": rules,
+        "email_disposition": disposition,
+        "decision": decision.action,
+        "decision_reason": decision.reason,
+        "slot_id": decision.slot_id,
+        "tone": decision.tone,
+        "template_id": decision.template_id,
+    }
 
 
 _LAZY_ENRICHMENT_LAST_RUN: float = 0.0
@@ -4020,9 +4582,20 @@ def collect_corridor_statistics(
         period_day,
     )
     for overflight in overflights:
+        ensure_aircraft_classification(overflight, config)
+        overflight["corridor"] = classify_corridor(overflight, config)
         ensure_muc_classification(overflight, config)
     near = [o for o in overflights if near_corridor_distance(o, config)]
     corridor = [o for o in near if in_corridor(o, config)]
+    eligible_corridor = [o for o in corridor if o.get("automatic_email_eligible") is True]
+    unknown_corridor = [o for o in corridor if o.get("aircraft_classification") == "unknown"]
+    excluded_corridor = [
+        o
+        for o in corridor
+        if str(o.get("aircraft_classification") or "").startswith("excluded_")
+    ]
+    outer_low = [o for o in overflights if o.get("corridor") == "outer_low_observation"]
+    outer_low_eligible = [o for o in outer_low if o.get("automatic_email_eligible") is True]
     loud = [
         o
         for o in overflights
@@ -4088,6 +4661,10 @@ def collect_corridor_statistics(
         matched = sum(1 for o in overflights if rule_matches(rule, o))
         alert_rules.append({"name": rule.get("name", "?"), "hits": matched})
 
+    classification_counts = Counter(
+        str(o.get("aircraft_classification") or "unknown") for o in overflights
+    )
+
     low_list: list[str] = []
     low_rows: list[dict[str, Any]] = []
     for overflight in sorted(
@@ -4111,9 +4688,16 @@ def collect_corridor_statistics(
             "loud_altitude_ft_lt": cal["loud_altitude_ft_lt"],
             "audible_distance_km_lt": cal["audible_distance_km_lt"],
             "audible_altitude_ft_lt": cal["audible_altitude_ft_lt"],
+            "observation_distance_km_lt": cal["observation_distance_km_lt"],
+            "observation_altitude_ft_lt": cal["observation_altitude_ft_lt"],
         },
         "airborne_total": len(overflights),
         "corridor_total": len(corridor),
+        "corridor_eligible_total": len(eligible_corridor),
+        "corridor_excluded_total": len(excluded_corridor),
+        "corridor_unknown_total": len(unknown_corridor),
+        "outer_low_total": len(outer_low),
+        "outer_low_eligible_total": len(outer_low_eligible),
         "corridor_muc": len(muc_corridor),
         "loud_total": len(loud),
         "audible_total": len(audible),
@@ -4126,6 +4710,10 @@ def collect_corridor_statistics(
         "altitude_bands": altitude_bands,
         "sectors": sector_rows,
         "alert_rules": alert_rules,
+        "aircraft_classifications": [
+            {"name": name, "count": count}
+            for name, count in sorted(classification_counts.items())
+        ],
         "low_corridor_rows": low_rows,
         "low_corridor_traces": low_list,
         "low_corridor_more": max(0, len(corridor) - len(low_rows)),
@@ -4540,6 +5128,13 @@ class OverflightMonitorRunner:
         self.email_log = resolve_path(self.config, "email_log")
         self.error_log_path = resolve_path(self.config, "error_log")
         self.error_log = ErrorLog(self.error_log_path)
+        coverage_raw = self.config.get("paths", {}).get("poll_coverage")
+        self.poll_coverage: PollCoverageTracker | None = None
+        if coverage_raw:
+            self.poll_coverage = PollCoverageTracker(
+                resolve_path(self.config, "poll_coverage"),
+                int(self.config.get("detection", {}).get("poll_interval_seconds", 15)),
+            )
         self.store = load_store(self.db_path) if self.persist == "file" else empty_store()
         self._new_completed: list[dict[str, Any]] = []
         opensky_cfg = self.config.get("opensky", {})
@@ -4593,6 +5188,14 @@ class OverflightMonitorRunner:
                 type(exc).__name__,
             )
             self.last_adsb_fetch_at = utc_now_iso()
+        if self.poll_coverage is not None and self.last_adsb_fetch is not None:
+            try:
+                self.poll_coverage.record(
+                    self.last_adsb_fetch,
+                    at=parse_iso(self.last_adsb_fetch_at) if self.last_adsb_fetch_at else None,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.error_log.write(f"Poll-Abdeckung speichern fehlgeschlagen: {exc}")
         self._new_completed = [
             item
             for item in self.store.get("completed", [])
@@ -4601,6 +5204,15 @@ class OverflightMonitorRunner:
         if self.persist == "file":
             save_store(self.db_path, self.store)
         return collect_statistics(self.config, self.store)
+
+    def poll_coverage_today(self) -> dict[str, Any]:
+        if self.poll_coverage is None:
+            return {
+                "day": local_today().isoformat(),
+                "source": "adsb.lol",
+                "coverage_percent": None,
+            }
+        return self.poll_coverage.summary()
 
     def consume_new_completed(self) -> list[dict[str, Any]]:
         items = self._new_completed

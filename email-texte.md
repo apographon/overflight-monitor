@@ -1,6 +1,6 @@
 # E-Mail-Texte (Zeitslots)
 
-**Stand:** 10.08.2026 (`260810.01`)
+**Stand:** 14.08.2026 (`260814.01`)
 
 Maschinenlesbar (Git-Vorlage): `engine/email_texts.json.example`  
 Live / Site (nicht im Git): `engine/email_texts.site.json`  
@@ -17,12 +17,12 @@ umgesetzt `260810.01`)
 
 | ID | Uhrzeit (lokal) | Bedeutung | Default-Quota / Tag |
 |----|-----------------|-----------|---------------------|
-| `nachtflugverbot` | 00:00–06:00 | Nachtflugverbot | 5 |
-| `morning` | 06:00–08:00 | Morgen | 3 |
-| `day` | 08:00–15:00 | Tag | 5 |
-| `afternoon` | 15:00–18:00 | Nachmittag | 4 |
-| `evening` | 18:00–21:00 | Abend | 4 |
-| `night` | 21:00–00:00 | Später Abend / Nacht | 3 |
+| `nachtflugverbot` | 00:00–06:00 | Nachtflugverbot | 0–1 |
+| `morning` | 06:00–08:00 | Morgen | 0–1 |
+| `day` | 08:00–15:00 | Tag | 1–3 |
+| `afternoon` | 15:00–18:00 | Nachmittag | 1–2 |
+| `evening` | 18:00–21:00 | Abend | 1–2 |
+| `night` | 21:00–00:00 | Später Abend / Nacht | 1–2 |
 
 Pro Slot ≥30 Varianten mit Tonlagen `freundlich`, `neutral`, `humorig`,
 `leicht_genervt` — jeweils mit `subject` und `body`. Subject und Body müssen
@@ -30,6 +30,12 @@ zusammenpassen (Ton + Zeitslot).
 
 Slot-Zuordnung über `closest_at` (sonst `overflight_end`), Zeitzone
 `Europe/Berlin`.
+
+Das Tagesziel wird je Slot und Datum stabil pseudozufällig zwischen Minimum
+und Maximum gezogen. Es bleibt über Neustarts gleich. Zwischen zwei
+automatisch ausgewählten Sample-Mails liegt zusätzlich ein stabil gejitterter
+Mindestabstand von 20–45 Minuten. Damit entstehen weder starre Tagesquoten noch
+ein sichtbares 15-Minuten-Raster.
 
 ## Briefstil
 
@@ -84,20 +90,25 @@ Alle müssen greifen:
    (`always` = kein Block; `home_only` = nur zuhause, sonst Defer)
 5. Delay abgelaufen (`email_due_at`, zufällig 3–10 Min nach Überflugende)
 6. Mindestens eine `alert_rules`-Treffer mit Disposition ≠ `never`
-7. Bei `email_action: sample`: Stunden-Quote / 15‑Min-Bucket / optional
-   `sampling.probability` (Default **1.0**)
-8. Slot-Texte: Daypart-Quota nur wenn **keine** Regel-`email_action`
-   konfiguriert ist (Legacy); sonst dienen Slots vor allem der Textwahl
+7. Flugzeugklasse ist `allowed_airliner` oder `allowed_business_jet`
+8. Bei `email_action: sample`: Stunden-Sicherheitsgrenze, zufälliges Slot-
+   Tagesziel, gejitterter Mindestabstand und Regel-/Default-Wahrscheinlichkeit
+9. Slot bestimmt außerdem Text und Ton
 
 **Disposition (`alert_rules[].email_action`):** Priorität
 **always > never > sample**. Leere `email.slots` umgehen `never`/`sample`
 **nicht** mehr (`260804.06`).
 
-**Stichproben-Quote (Uhr):** Die Stunden-/Bucket-Zählung bezieht sich auf die
+**Stichproben-Quote (Uhr):** Die Stunden-/Slot-Zählung bezieht sich auf die
 **Überflugzeit** (`closest_at` / `overflight_end`), nicht auf die
 Wanduhr-Sendezeit. Nach dem Delay (3–10 Min) kann der Versand in die nächste
 Uhrzeit fallen, die Quote bleibt in der Ereignis-Stunde — bewusst so
 dokumentiert (kein Soft-Bug).
+
+Die Regel `<4 km / <7.000 ft` besitzt `email_probability=1.0`, unterliegt aber
+weiterhin Slot-Ziel, Stundenlimit und Mindestabstand. Der restliche
+`<4 km / <10.000 ft`-Kernkorridor verwendet standardmäßig `0.4`. Ein Flug muss
+nicht als Referenzflughafen-bezogen erkannt sein.
 
 **Kein Backlog:** Bei ausgeschaltetem Master/Kanal werden fällige Auto-Mails
 verworfen; beim Wiedereinschalten kein Nachversand alter Schuld
@@ -126,9 +137,10 @@ Beim Wiedereinschalten von Master/Extern/Intern: **kein** Backlog-Nachversand.
 1. Due-Mails nach Delay sammeln
 2. Regeln prüfen → sonst `not_selected` / `rule_never`
 3. Präsenz → bei `home_only` und nicht zuhause: **defer**
-4. Disposition (`always`/`sample`/`never`) + Sample-Quote
-5. Slot-/Ton-Text wählen (oder `slots_disabled` ohne Text-Pick)
-6. HA-Notify: Extern und/oder Intern-Test (`Nur Intern:`); Archiv:
+4. Flugzeugklassifizierung → unbekannt/ausgeschlossen: keine Mail
+5. Disposition (`always`/`sample`/`never`) + Slot-Ziel/Mindestabstand
+6. Slot-/Ton-Text wählen (oder `slots_disabled` ohne Text-Pick)
+7. HA-Notify: Extern und/oder Intern-Test (`Nur Intern:`); Archiv:
    `email_status`, Slot-/Ton-IDs — **keine** Subject/Body-Templates am Flug
 
 ## Mail-Button (manuell / Feedback)
@@ -154,7 +166,8 @@ Druck wieder normal (Feedback-Zähler steigt).
 2. Sensor `sensor.overflight_monitor_last_feedback` aktualisieren.
 3. Optional Mail: derselbe Slot-Textpool und dieselbe Empfänger-Policy;
    **umgeht** Slot-Quota und Sampling; Texte immer frisch; keine sticky
-   Subject/Body-Templates am Flug.
+   Subject/Body-Templates am Flug. Die Flugzeugklassifizierung bleibt auch im
+   manuellen Pfad fail-closed.
 
 Push-Benachrichtigungen gibt es nicht.
 
@@ -177,10 +190,16 @@ email_presence_home_states:
 ```json
 "email": {
   "texts_file": "email_texts.site.json",
-  "sampling": { "probability": 1.0, "max_per_slot_per_day": 3 },
+  "sampling": {
+    "probability": 0.4,
+    "max_per_hour": 2,
+    "minimum_gap_minutes_min": 20,
+    "minimum_gap_minutes_max": 45
+  },
   "presence": { "mode": "home_only", "entity": "…", "home_states": ["home"] },
   "slots": [
-    { "id": "evening", "start_hour": 18, "end_hour": 21, "max_emails_per_day": 4 }
+    { "id": "evening", "start_hour": 18, "end_hour": 21,
+      "min_emails_per_day": 1, "max_emails_per_day": 2 }
   ]
 }
 ```
