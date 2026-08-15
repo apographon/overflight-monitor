@@ -1,6 +1,6 @@
 # Overflight Monitor – Technikkonzept
 
-**Stand:** 14.08.2026 (`260814.01`)
+**Stand:** 15.08.2026 (`260815.06`, lokal dokumentiert; live `260815.05`)
 **Zielplattform:** Home Assistant mit AppDaemon
 
 ## Architektur
@@ -8,6 +8,26 @@
 Der Overflight Monitor ist eine AppDaemon-App unter **`appdaemon/`** (einzige
 Repo-Quelle), die ADS-B pollt, Überflüge speichert und sie in Home Assistant
 bereitstellt. OpenSky dient der späteren Routen-Anreicherung.
+
+Fachliche Laufzeitparameter sollen seit `260815.03` ausschließlich in
+`config.base.json` plus lokaler `config.site.json` liegen; `apps.yaml` soll nur
+AppDaemon-Wiring, Notify-Services und Secrets enthalten. Das Audit `260815.06`
+hat jedoch eine zweite, tatsächlich aktive `apps/apps.yaml` mit alten
+Fach-Overrides gefunden. Die Pfadvereinheitlichung ist deshalb als P1
+`IA-001` in
+[implementation-audit-todo.md](./implementation-audit-todo.md) offen. Die
+vollständige beabsichtigte Zuordnung, Priorität und Wirkung steht in
+[config-reference.md](./config-reference.md).
+
+Als P1-Folgepaket ist eine sichere Parameter-UI mit getrennten Default-,
+Entwurfs- und Aktivwerten, nativen HA-Helpern, Vorschau, atomarer Übernahme und
+Rollback vorgesehen. Das noch nicht implementierte Zielbild steht vollständig
+in [parameter-ui-todo.md](./parameter-ui-todo.md).
+
+Der Mailtextkorpus liegt seit `260815.05` live in Schema-Version 5 mit
+204 Varianten vor. Struktur, eindeutige IDs, Tonverteilung, vollständige
+Body-Platzhalter und die sparsame, ausschließlich auf Bodies begrenzte
+Verwendung absichtlicher Flüchtigkeitsfehler sind regressionsgetestet.
 
 ## Kernbausteine
 
@@ -40,6 +60,39 @@ Die Basis unterscheidet drei Geometrieklassen:
 - `outer_low_observation`: außerhalb des Core, bis 12 km und unter 5.000 ft;
   nur Archiv/Statistik, keine eigene Mailregel
 - `outside`: außerhalb beider Bereiche
+
+### Geplante historische Tages-Korridorkarte (`IA-014`)
+
+Das Dashboard soll perspektivisch für exakt einen lokalen Kalendertag die
+räumlichen Verläufe der beobachteten Überflüge zeigen. Die Ansicht ist keine
+Live-Radarkarte. Sie dient dazu, Richtung, Lage zum Core-/Außenkorridor,
+Höhenband sowie Mail-/Feedbackbezug eines Tages verständlich zu machen.
+
+Das aktuelle Archiv reicht für eine vollständige Route nicht aus: Es enthält
+den nächsten und den letzten GPS-Punkt, aber keinen unveränderlichen
+Startpunkt. Für neue Datensätze ist deshalb zunächst ein versionierter,
+kleiner Geometrievertrag vorgesehen:
+
+- `track_start`: erster sicherer GPS-/Höhen-/Zeitpunkt;
+- `track_closest`: fachlich relevanter nächster Punkt;
+- `track_end`: letzter sicherer Punkt vor dem Abschluss;
+- Vollständigkeits-/Schema-Code für fehlende oder alte Geometrie.
+
+Das empfohlene MVP zeichnet `start → closest → end` und färbt den gesamten Flug
+nach dem konfigurierten Höhenband am nächsten Punkt. Legacy-Daten dürfen nur
+als nächster Punkt oder ausdrücklich unvollständige `closest → last`-Linie
+erscheinen. Eine segmentweise Höhenfärbung setzt begrenzte Track-Samples voraus
+und bleibt als optionales P3-Folgepaket `IA-015` zurückgestellt.
+
+Große Tages-Geometrien dürfen weder als Recorder-lastige Sensorattribute noch
+als ungeschützte Rohkoordinaten unter `/local` veröffentlicht werden.
+Bevorzugt wird ein authentifizierter Tages-Endpunkt oder eine geschützte
+Kamera-/Bildprojektion. Die Berechnung läuft ereignisgesteuert oder in einem
+langsamen Timer, niemals im 15-Sekunden-Erkennungspfad.
+
+Vollständiger Datenvertrag, Variantenvergleich, Datenschutz, Tests, Abnahme und
+Rollout stehen in
+[implementation-audit-todo.md](./implementation-audit-todo.md#6-neues-produkt-todo-tages-korridorkarte).
 
 ### Flugzeugklassifizierung (`260814.01`)
 
@@ -250,8 +303,10 @@ Automatischer Versand (AppDaemon/HA) folgt der Engine-Logik:
 7. Flugzeugklassifizierung erlaubt automatische Mail (`allowed_airliner` oder
    `allowed_business_jet`);
 8. Disposition `email_action`: **always > never > sample**; Sample mit
-   Stunden-Sicherheitsgrenze, stabilem zufälligem Slot-Tagesziel,
-   gejittertem Mindestabstand und Wahrscheinlichkeit an der **Überflugzeit** — siehe
+   Stunden-Sicherheitsgrenze 4, stabilem zufälligem Slot-Tagesziel,
+   gejittertem Mindestabstand und Standardwahrscheinlichkeit 0,8 an der
+   **Überflugzeit**; die sechs Slot-Spannen ergeben seit `260815.02`
+   durchschnittlich 14 Meldungen pro vollständigem Tag — siehe
    [email-texte.md](./email-texte.md);
 9. Zeitslot bestimmt außerdem Text und Ton;
 10. Extern = Behörden-`to`; Intern allein = `Nur Intern:`-Protokoll;

@@ -54,7 +54,11 @@ Kein zweites Root-`apps/`-Spiegelverzeichnis mehr (entfernt `260804.05`).
 
 - [projektstatus.md](./projektstatus.md)
 - [anforderungen.md](./anforderungen.md)
-- [technikkonzept.md](./technikkonzept.md)
+- [technikkonzept.md](./technikkonzept.md) — Architektur und technische Verträge
+- [config-reference.md](./config-reference.md) — zentrale Parameter, Priorität und Wirkung
+- [parameter-ui-todo.md](./parameter-ui-todo.md) — P1-Konzept für validierte HA-Regler
+- [implementation-audit-todo.md](./implementation-audit-todo.md) — priorisierter
+  Resilienz-/Architektur-Backlog inklusive Tages-Korridorkarten-Konzept
 - [email-texte.md](./email-texte.md) — Zeitslots, Quota, Präsenz, Textstil
 - [installation-appdaemon.md](./installation-appdaemon.md)
 - [build_deploy_handover.md](./build_deploy_handover.md)
@@ -91,6 +95,12 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260815.06` | Dokumentationsrelease: aktuelles Gesamt-Audit als priorisierten Implementierungs-Backlog mit Aufwand, Gefahr, Abnahme und Rollback konsolidiert; P1-Pfad-/Git-/Restart-/Poll-/SMTP-Risiken, P2-Quick-Wins und ein phasenweises P2-Konzept für eine geschützte Tages-Korridorkarte dokumentiert. Operative Anleitung, Parameterreferenz, AppDaemon-Readme und historische Handovers auf den tatsächlichen Live-/Pfadstatus abgeglichen. Noch nicht implementiert oder deployed. |
+| `260815.05` | Mailtextkorpus sprachlich geprüft und von 180 auf 204 Varianten erweitert: 34 Texte je Zeitfenster, ausgeglichene Tonlagen, zusätzliche natürliche Satzmuster und sechs kontrollierte Flüchtigkeitsfehler ausschließlich im Body; Struktur-, Platzhalter- und Sparsamkeitsregeln durch Tests gesichert. |
+| `260815.04` | Detailliertes P1-Umsetzungskonzept für zentrale, validierte Laufzeitparameter mit HA-Slidern, Wirkungsbeschreibung, Vorschau, atomarer Übernahme, Persistenz, Migration, Tests und Rollback dokumentiert; noch nicht implementiert oder deployed. |
+| `260815.03` | Fachliche Laufzeitparameter auf `config.base.json` + lokale `config.site.json` zentralisiert, `apps.yaml` auf Wiring/Secrets reduziert und vollständige Parameterreferenz ergänzt; produktiver Mailversand nach Live-Smoke wieder freigegeben. |
+| `260815.02` | Slot-Tagesziele kontrolliert auf durchschnittlich 14 Meldungen verdoppelt (`0–2`, `0–2`, `2–6`, `2–4`, `2–3`, `2–3`); Höhen- und Radiusgrenzen unverändert. |
+| `260815.01` | Mail-Sampling gezielt angehoben (`probability` 0,8; Stundenlimit 4), produktiven Notify-Hotfix übernommen und AppDaemon-Pfadvertrag auf den realen Add-on-Pfad `/config/apps` korrigiert; Regressionstests sichern Config-Synchronität, Payload und Pfade. |
 | `260814.01` | Sichere Korridor-/Mailentscheidung: read-only Archiv-Replay, zentrale fail-closed Flugzeugklassifizierung (Airliner/Business erlaubt; Kleinflugzeug/Heli/Segler/Militär/Unbekannt gesperrt), zivile 4-km-Regeln ohne Flughafenbindung, echte zufällige Sechs-Slot-Ziele mit Mindestabstand, 12-km/5.000-ft-Beobachtungskorridor und persistente ADS-B-Poll-Abdeckung im Dashboard. |
 | `260810.04` | Deprecated `device_tracker.see` entfernt: Map-Slots werden jetzt nur noch per `set_state` gepflegt; Regressionstest gegen alte API ergänzt. |
 | `260810.03` | ADS-B-Miss-Toleranz Bootstrap: Legacy-Active/Candidate beim Initial-Poll (`previous_icaos=None`) per `update_closest` mit `last_seen_at`/`missed_polls=0` aktualisieren; keine Misses/Abschlüsse/Neueinträge auf dem Baseline-Snapshot. |

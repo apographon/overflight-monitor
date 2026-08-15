@@ -2,6 +2,11 @@
 
 **Scope:** Overflight Monitor / dieses Repository
 **Phase:** Read-only Preflight und belastbare Deployment-Übergabe  
+**Status:** historischer Arbeitsauftrag; nicht als aktuelle operative Anleitung
+verwenden. Verbindlich sind
+[installation-appdaemon.md](./installation-appdaemon.md) und der offene
+P1-Pfadvertrag IA-001 in
+[implementation-audit-todo.md](./implementation-audit-todo.md).
 **Wichtig:** Diese Aufgabe autorisiert weder Installation noch Neustart, Commit,
 Push, E-Mail-Versand oder SQLite-Aktivierung.
 
@@ -65,13 +70,14 @@ Im Repository-Root ausführen und vollständige Exit-Codes dokumentieren:
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -q
 bash -n appdaemon/install.sh
-bash appdaemon/install.sh --check --dest /config/appdaemon
+bash appdaemon/install.sh --check \
+  --dest /Volumes/addon_configs/a0d7b954_appdaemon
 git diff --check
 ```
 
 Erwartung:
 
-- vollständige Testsuite grün; Ausgangsstand zuletzt 196 Tests;
+- vollständige Testsuite grün; dokumentierter Stand `260815.06`: 212 Tests;
 - Shellsyntax erfolgreich;
 - Installer-Check erfolgreich;
 - `git diff --check` ohne Fehler.
@@ -82,12 +88,13 @@ Bei jeder Abweichung: keine Deployment-Empfehlung aussprechen.
 
 1. Lokale `appdaemon/apps/overflight_monitor/DEPLOYED_VERSION` lesen.
 2. Falls der SMB-/HA-Pfad read-only erreichbar ist, die aktuell installierte
-   `/config/appdaemon/apps/overflight_monitor/DEPLOYED_VERSION` beziehungsweise
-   `/Volumes/config/appdaemon/apps/overflight_monitor/DEPLOYED_VERSION` lesen.
-3. Eine neue, noch nicht verwendete Release-ID im Format `YYMMDD.NN`
+   `/Volumes/addon_configs/a0d7b954_appdaemon/apps/overflight_monitor/DEPLOYED_VERSION`
+   lesen.
+3. Wegen IA-001 Root-`apps.yaml` und aktive `apps/apps.yaml` getrennt prüfen.
+4. Eine neue, noch nicht verwendete Release-ID im Format `YYMMDD.NN`
    vorschlagen.
-4. Keine bestehende oder fehlgeschlagene Release-ID wiederverwenden.
-5. Die vorgeschlagene ID in dieser Phase nirgendwo live schreiben.
+5. Keine bestehende oder fehlgeschlagene Release-ID wiederverwenden.
+6. Die vorgeschlagene ID in dieser Phase nirgendwo live schreiben.
 
 Wenn nicht sicher feststellbar ist, ob die ID bereits verwendet wurde, ist das
 ein Blocker für das Deployment.
@@ -158,7 +165,7 @@ Beispiel:
 ```bash
 bash appdaemon/install.sh \
   --dry-run \
-  --dest /Volumes/config/appdaemon \
+  --dest /Volumes/addon_configs/a0d7b954_appdaemon \
   --release-id YYMMDD.NN
 ```
 

@@ -1350,7 +1350,7 @@ class OverflightMonitor(hass.Hass):
                     f"{ext_parts[0]}/{ext_parts[1]}",
                     title=subject,
                     message=body,
-                    target=to_addrs,
+                    data={"target": to_addrs},
                 )
                 notify_path = f"{ext_ref}:target={len(to_addrs)}"
                 external_submitted = True

@@ -1,8 +1,14 @@
 # Code-Review-Findings
 
-Stand: 2026-08-14 (`260814.01` Replay/Klassifizierung/Slot-Streuung/
-Poll-Abdeckung; Suite **209** Tests; Prod-Deploy mit gesperrter Kommunikation
-erfolgreich). Zuvor: 2026-08-10
+Stand: 2026-08-15 (`260815.06`, konsolidierter Implementierungs-Backlog
+dokumentiert; Suite **212** Tests, Branch-Coverage 73 %, vollständiger
+read-only Archiv-Replay mit 10.649 Datensätzen). Die priorisierten aktuellen
+TODOs inklusive Aufwand, Gefahr, Abnahme, Rollback und Tages-Korridorkarten-
+Konzept stehen in
+[implementation-audit-todo.md](./implementation-audit-todo.md). Zuvor:
+2026-08-14 (`260814.01` Replay/Klassifizierung/Slot-Streuung/Poll-Abdeckung;
+Suite **209** Tests; Prod-Deploy mit gesperrter Kommunikation erfolgreich).
+Zuvor: 2026-08-10
 (`260810.04` device_tracker.see entfernt; `260810.03`
 Miss-Toleranz Bootstrap; `260810.02`
 ADS-B-Miss-Toleranz; `260810.01` Mailbetrieb laut Zielbild; Suite **196**
@@ -16,7 +22,7 @@ Review-Typ: vollständiges erneutes statisches Review des aktuellen Workspace,
 inklusive der seit dem ersten Review vorgenommenen Änderungen; plus gezieltes
 Defect-Review von `email.altitude_policy` (2026-07-31).  
 Git: Workspace = Clone/Worktree von `apographon/overflight-monitor`, Branch
-`main` (Stand lokal `260814.01`, uncommitted). `.cursor/` bleibt lokal und ist
+`main` (Stand lokal `260815.06`, uncommitted). `.cursor/` bleibt lokal und ist
 nicht versioniert.
 
 Das konsolidierte Zielbild für Mailaudit, kompakte HA-Entitäten, Idempotenz,
@@ -26,10 +32,33 @@ Retry und Fehlerbehandlung steht in
 [`adsb-miss-toleranz-handover.md`](./adsb-miss-toleranz-handover.md). Die
 Findings in dieser Datei bleiben die historische Review-Evidenz.
 
+## Konsolidierter aktueller Backlog (`260815.06`)
+
+Das erneute Gesamt-Audit hat historische Einträge geprüft, überholte Aussagen
+nicht erneut übernommen und die weiterhin bestätigten Findings in einem
+umsetzbaren Backlog zusammengeführt:
+
+- P1: aktiver `apps/apps.yaml`-Pfad außerhalb des Installer-Vertrags;
+- P1: Live-Release nicht vollständig aus Git reproduzierbar;
+- P1: Verlust offener Erkennungszustände bei Restart;
+- P1: Poll-/Statistikpfad skaliert nicht mit dem Langzeitarchiv;
+- P1: SMTP-/Notify-Vertrag noch nicht Ende-zu-Ende bewiesen;
+- P2: veralteter Mail-Problemsensor, Config-Schema, Enrichment-Fairness,
+  Wrapper-/CI-Testlücken, YAML-Validierung und Archivpfad;
+- bedingtes P0: SQLite bleibt bis zum praktisch bewiesenen Restore deaktiviert;
+- P2-Produkt-TODO: historische Tages-Korridorkarte mit neuem
+  Start-/Closest-/Ende-Geometrievertrag und höhenfarbiger Darstellung.
+
+Prioritäten, Aufwand, Gefahr, Umsetzungsreihenfolge und Definition of Done sind
+kanonisch in
+[implementation-audit-todo.md](./implementation-audit-todo.md) beschrieben.
+
 ## Audit 260804.06–07 — Findings & Tests
 
-**Suite:** 126 Unit-Tests grün (`unittest discover -s tests`, Stand `260804.07`).
-Aktuell (Stand `260810.02`): **191** Tests grün.
+**Historische Suite:** 126 Unit-Tests grün
+(`unittest discover -s tests`, Stand `260804.07`); damals aktueller Stand
+`260810.02`: **191** Tests grün. Der aktuelle Stand `260815.06` mit 212 Tests
+steht am Dokumentanfang.
 
 ### Geschlossen / superseded in diesem Audit
 

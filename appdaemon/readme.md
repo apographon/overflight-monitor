@@ -2,6 +2,15 @@
 
 `appdaemon/` ist der primäre Quell- und Deploypfad für den Overflight Monitor.
 
+**Stand `260815.06`:** Der beabsichtigte Wiring-Vertrag ist in
+`../apps.yaml.example` dokumentiert. Produktiv liest AppDaemon aufgrund von
+`app_dir=/config/apps` jedoch `apps/apps.yaml`; dort bestehen noch alte
+Fach-Overrides. Diese P1-Abweichung `IA-001` ist vor dem nächsten Deployment
+nach
+[implementation-audit-todo.md](../implementation-audit-todo.md)
+zu beheben. Root-`apps.yaml` und aktive `apps/apps.yaml` dürfen bis dahin nicht
+verwechselt werden.
+
 ## Inhalt
 
 - `overflight_monitor/overflight_monitor.py` ist der AppDaemon-Wrapper
@@ -14,13 +23,15 @@
 - `overflight_monitor/engine/config.site.json` – Live-Site (gitignored)
 - `overflight_monitor/engine/email_texts.json.example` – generische Slot-Texte
 - `overflight_monitor/engine/email_texts.site.json` – ortsspezifische Texte (gitignored)
-- `../apps.yaml.example` – AppDaemon-Wiring-Vorlage; Live-`apps.yaml` / `secrets.yaml` gitignored
+- `../apps.yaml.example` – beabsichtigtes AppDaemon-Wiring/Notify/Secrets ohne
+  Fachparameter; aktiver Zielpfad ist Gegenstand von IA-001
 - `overflight_monitor/engine/config.json.example` – Alias der Basis (Kompatibilität)
 
 ## E-Mail (Kurz)
 
 - Freigabe: UI „E-Mail aktiv“ (`kill_switch_entity`) muss **`on`** sein
-- Präsenz: `email_presence_mode` / `email_presence_entity` in `apps.yaml`
+- Präsenz: `email.presence` in der lokalen `config.site.json`
+- Alle veränderbaren Parameter: [config-reference.md](../config-reference.md)
 - Slots, Quota, Fließtext-Platzhalter: [email-texte.md](../email-texte.md)
 - Extern = Behördenmail; Intern = BCC dazu bzw. allein Test (`Nur Intern:`)
 - Mail-Button: Feedback zuerst am Flug, dann optional Mail (frisch, ohne Quota);

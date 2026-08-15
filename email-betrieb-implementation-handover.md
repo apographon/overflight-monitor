@@ -1,10 +1,14 @@
 # Handover: Umsetzung E-Mail-Betrieb laut `email-betrieb-zielbild.md`
 
-**Status:** ✅ erledigt lokal (`260810.01`); nachfolgend Miss-Toleranz
-`260810.02` — Prod-Deploy beider Releases offen  
-**Stand:** 10.08.2026  
-**Arbeitsverzeichnis:** Overflight Monitor / dieses Repo (uncommitted, kein
-Deploy, kein Commit, kein externer Mailversand)
+**Status:** Historische Umsetzungsübergabe. `260810.01` und die nachfolgende
+Miss-Toleranz wurden in späteren Releases produktiv übernommen; Aussagen zu
+offenem Deploy, Commit und damaliger Testzahl gelten nur für den Snapshot vom
+10.08.2026. Aktueller Betrieb:
+[projektstatus.md](./projektstatus.md); aktuelle offene Punkte:
+[implementation-audit-todo.md](./implementation-audit-todo.md).
+**Stand:** 10.08.2026 (historischer Snapshot)
+**Arbeitsverzeichnis damals:** Overflight Monitor / dieses Repo (uncommitted,
+kein Deploy, kein Commit, kein externer Mailversand)
 
 ## Release / Doku
 

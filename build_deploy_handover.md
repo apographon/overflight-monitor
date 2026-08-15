@@ -1,6 +1,14 @@
 # Übergabe an Build & Deploy
 
-Stand: 28.07.2026
+Stand: 28.07.2026 (historischer Snapshot)
+
+**Status:** Nicht als aktuelle Deployment-Anleitung verwenden. Testzahlen,
+Dateispiegel und Deploy-Status bilden ausschließlich den damaligen Stand ab.
+Verbindlich sind
+[installation-appdaemon.md](installation-appdaemon.md) und der konsolidierte
+Backlog
+[implementation-audit-todo.md](implementation-audit-todo.md)
+(`260815.06`).
 
 ## Stop-Gate
 
@@ -52,7 +60,7 @@ importiert und nicht fachlich geraten.
 
 Lokal bestanden:
 
-- 57 Unit- und Installer-Tests im aktuellen Workspace; der Deploy-Agent
+- 57 Unit- und Installer-Tests im damaligen Workspace; der Deploy-Agent
   dokumentiert die dann aktuelle Anzahl erneut;
 - Shell-Syntax;
 - `--check` und `--dry-run` ohne Zieländerung;
@@ -71,8 +79,8 @@ Lokal bestanden:
 - Import oberhalb der historischen SQLite-Grenze von 999 Parametern;
 - temporärer Probelauf mit 6.090 von 6.090 lokalen Datensätzen, identischer
   Quell-Datei und erfolgreichem `integrity_check`;
-- bytegleiche Wrapper-, Engine- und SQLite-Modul-Spiegel unter `appdaemon/`
-  und `apps/`.
+- damals bytegleiche Wrapper-, Engine- und SQLite-Modul-Spiegel unter
+  `appdaemon/` und `apps/`; der Root-`apps/`-Spiegel wurde später entfernt.
 
 Es wurde nichts nach Home Assistant deployed und keine produktive Config,
 Secrets oder Laufzeitdaten wurden verändert.

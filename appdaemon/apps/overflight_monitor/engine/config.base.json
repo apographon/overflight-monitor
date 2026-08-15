@@ -44,8 +44,12 @@
     "observation_distance_km_lt": 12,
     "observation_altitude_ft_lt": 5000
   },
-    "email": {
+  "email": {
     "enabled": false,
+    "kill_switch_entity": "input_boolean.overflight_monitor_e_mail_aktiv",
+    "internal_communication_entity": "input_boolean.overflight_monitor_email_dry_run",
+    "dry_run_entity": "input_boolean.overflight_monitor_email_dry_run",
+    "external_communication_entity": "input_boolean.overflight_monitor_external_communication_helper",
     "delay_after_overflight_minutes": 5,
     "delay_after_overflight_minutes_min": 3,
     "delay_after_overflight_minutes_max": 10,
@@ -59,6 +63,7 @@
     "bcc": [],
     "dry_run": {
       "enabled": true,
+      "entity": "input_boolean.overflight_monitor_email_dry_run",
       "to": [
         "sender@example.com"
       ],
@@ -72,8 +77,8 @@
       ]
     },
     "sampling": {
-      "probability": 0.4,
-      "max_per_hour": 2,
+      "probability": 0.8,
+      "max_per_hour": 4,
       "max_per_slot_per_day": 2,
       "minimum_gap_minutes_min": 20,
       "minimum_gap_minutes_max": 45,
@@ -87,7 +92,7 @@
         "start_hour": 0,
         "end_hour": 6,
         "min_emails_per_day": 0,
-        "max_emails_per_day": 1
+        "max_emails_per_day": 2
       },
       {
         "id": "morning",
@@ -95,39 +100,39 @@
         "start_hour": 6,
         "end_hour": 8,
         "min_emails_per_day": 0,
-        "max_emails_per_day": 1
+        "max_emails_per_day": 2
       },
       {
         "id": "day",
         "label": "Tag",
         "start_hour": 8,
         "end_hour": 15,
-        "min_emails_per_day": 1,
-        "max_emails_per_day": 3
+        "min_emails_per_day": 2,
+        "max_emails_per_day": 6
       },
       {
         "id": "afternoon",
         "label": "Nachmittag",
         "start_hour": 15,
         "end_hour": 18,
-        "min_emails_per_day": 1,
-        "max_emails_per_day": 2
+        "min_emails_per_day": 2,
+        "max_emails_per_day": 4
       },
       {
         "id": "evening",
         "label": "Abend",
         "start_hour": 18,
         "end_hour": 21,
-        "min_emails_per_day": 1,
-        "max_emails_per_day": 2
+        "min_emails_per_day": 2,
+        "max_emails_per_day": 3
       },
       {
         "id": "night",
         "label": "Nacht",
         "start_hour": 21,
         "end_hour": 24,
-        "min_emails_per_day": 1,
-        "max_emails_per_day": 2
+        "min_emails_per_day": 2,
+        "max_emails_per_day": 3
       }
     ],
     "footer": "Name\nAddress",
@@ -171,7 +176,7 @@
       "distance_km_lt": 4,
       "altitude_ft_lt": 10000,
       "email_action": "sample",
-      "email_probability": 0.4,
+      "email_probability": 0.8,
       "email_template": "neutral"
     }
   ],

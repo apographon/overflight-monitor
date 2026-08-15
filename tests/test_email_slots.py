@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import random
+import re
 import sys
 import types
 import unittest
@@ -91,7 +93,7 @@ class EmailSlotTests(unittest.TestCase):
             "email_sent": False,
         }
 
-    def test_texts_file_has_thirty_per_slot(self) -> None:
+    def test_texts_file_has_balanced_expanded_corpus(self) -> None:
         texts = self.engine.load_email_texts(self.config())
         slots = texts["slots"]
         self.assertEqual(
@@ -100,7 +102,51 @@ class EmailSlotTests(unittest.TestCase):
         )
         for slot_id, entry in slots.items():
             with self.subTest(slot_id=slot_id):
-                self.assertGreaterEqual(len(entry["templates"]), 30)
+                self.assertEqual(len(entry["templates"]), 34)
+                tones = [template["tone"] for template in entry["templates"]]
+                self.assertEqual(tones.count("freundlich"), 9)
+                self.assertEqual(tones.count("neutral"), 9)
+                self.assertEqual(tones.count("humorig"), 8)
+                self.assertEqual(tones.count("leicht_genervt"), 8)
+
+        templates = [
+            template
+            for entry in slots.values()
+            for template in entry["templates"]
+        ]
+        ids = [template["id"] for template in templates]
+        self.assertEqual(len(ids), 204)
+        self.assertEqual(len(ids), len(set(ids)))
+        expected_placeholders = {"{callsign}", "{date}", "{time}", "{altitude_ft}"}
+        for template in templates:
+            with self.subTest(template_id=template["id"]):
+                self.assertFalse(re.findall(r"\{[^{}]+\}", template["subject"]))
+                self.assertEqual(
+                    set(re.findall(r"\{[^{}]+\}", template["body"])),
+                    expected_placeholders,
+                )
+
+    def test_intentional_minor_typos_are_sparse_and_body_only(self) -> None:
+        texts = json.loads(TEXTS_PATH.read_text(encoding="utf-8"))
+        templates = {
+            template["id"]: template
+            for entry in texts["slots"].values()
+            for template in entry["templates"]
+        }
+        intentional = {
+            "nachtflugverbot_humorig_8": "deutlcih",
+            "morning_neutral_9": "morgendiche",
+            "day_leicht_genervt_8": "widerholt",
+            "afternoon_humorig_8": "vieleicht",
+            "evening_freundlich_9": "Rüchsicht",
+            "night_leicht_genervt_8": "mittlerweie",
+        }
+        corpus = "\n".join(template["body"] for template in templates.values())
+        for template_id, typo in intentional.items():
+            with self.subTest(template_id=template_id):
+                self.assertIn(typo, templates[template_id]["body"])
+                self.assertNotIn(typo, templates[template_id]["subject"])
+                self.assertEqual(corpus.count(typo), 1)
 
     def test_find_email_slot_covers_full_day(self) -> None:
         cfg = self.config()

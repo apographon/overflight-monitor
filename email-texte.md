@@ -1,11 +1,12 @@
 # E-Mail-Texte (Zeitslots)
 
-**Stand:** 14.08.2026 (`260814.01`)
+**Stand:** 15.08.2026 (`260815.05`, live)
 
 Maschinenlesbar (Git-Vorlage): `engine/email_texts.json.example`  
 Live / Site (nicht im Git): `engine/email_texts.site.json`  
-Konfiguration: `email.slots` / `email.sampling` / Regel-`email_action` in
-Site-Config; Präsenz und Kanäle in `appdaemon/apps.yaml`.
+Konfiguration: `email.slots` / `email.sampling` / Regel-`email_action` und
+Präsenz in `config.base.json` plus lokaler Site-Config; Kanalzustände über
+HA-Helper.
 
 Verwandt: [technikkonzept.md](./technikkonzept.md) ·
 [projektstatus.md](./projektstatus.md) · [anforderungen.md](./anforderungen.md) ·
@@ -17,16 +18,21 @@ umgesetzt `260810.01`)
 
 | ID | Uhrzeit (lokal) | Bedeutung | Default-Quota / Tag |
 |----|-----------------|-----------|---------------------|
-| `nachtflugverbot` | 00:00–06:00 | Nachtflugverbot | 0–1 |
-| `morning` | 06:00–08:00 | Morgen | 0–1 |
-| `day` | 08:00–15:00 | Tag | 1–3 |
-| `afternoon` | 15:00–18:00 | Nachmittag | 1–2 |
-| `evening` | 18:00–21:00 | Abend | 1–2 |
-| `night` | 21:00–00:00 | Später Abend / Nacht | 1–2 |
+| `nachtflugverbot` | 00:00–06:00 | Nachtflugverbot | 0–2 |
+| `morning` | 06:00–08:00 | Morgen | 0–2 |
+| `day` | 08:00–15:00 | Tag | 2–6 |
+| `afternoon` | 15:00–18:00 | Nachmittag | 2–4 |
+| `evening` | 18:00–21:00 | Abend | 2–3 |
+| `night` | 21:00–00:00 | Später Abend / Nacht | 2–3 |
 
-Pro Slot ≥30 Varianten mit Tonlagen `freundlich`, `neutral`, `humorig`,
-`leicht_genervt` — jeweils mit `subject` und `body`. Subject und Body müssen
-zusammenpassen (Ton + Zeitslot).
+Pro Slot liegen seit Textkorpus-Version 5 genau 34 Varianten vor: neun
+`freundlich`, neun `neutral`, acht `humorig` und acht `leicht_genervt` —
+jeweils mit `subject` und `body`. Das sind insgesamt 204 Varianten. Subject und
+Body müssen zusammenpassen (Ton + Zeitslot).
+
+Die Spannen aus `260815.02` ergeben zusammen ein durchschnittliches Tagesziel
+von 14 Meldungen. Das konkrete Ziel bleibt pro Slot und Datum stabil
+pseudozufällig.
 
 Slot-Zuordnung über `closest_at` (sonst `overflight_end`), Zeitzone
 `Europe/Berlin`.
@@ -48,6 +54,38 @@ Jeder Body ist ein kurzer Brief:
    `Mit hörbaren Grüßen.` / `Mit genervten Grüßen.`)
 
 **Kein** Erklären von Anflug/Landung/Einflug.
+
+### Natürlichkeit und kontrollierte Unperfektheit
+
+Der Textkorpus soll abwechslungsreich und persönlich formuliert wirken, ohne
+den sachlichen Inhalt zu verfälschen. Version 5 ergänzt 24 neue Varianten und
+verwendet bewusst unterschiedliche:
+
+- Satzlängen und Absatzrhythmen;
+- Anreden und Schlussformeln;
+- direkte, zurückhaltende und leicht humorige Formulierungen;
+- Übergänge zwischen Sachverhalt und Bitte;
+- Intensitäten innerhalb derselben Tonlage.
+
+Sechs der 204 Varianten enthalten genau einen absichtlichen, unkritischen
+Flüchtigkeitsfehler im Body. Diese Varianten sind über ihre IDs in
+`tests/test_email_slots.py` festgehalten, damit eine automatische
+Rechtschreibkorrektur sie nicht versehentlich entfernt oder weitere Fehler
+unkontrolliert ergänzt.
+
+Für absichtliche Fehler gelten harte Grenzen:
+
+1. niemals im Betreff;
+2. niemals in Platzhaltern, Rufzeichen, Datum, Uhrzeit oder Höhenangabe;
+3. niemals in Empfänger-, Absender- oder Kontaktdaten;
+4. höchstens ein Fehler pro betroffener Variante;
+5. keine Änderung der Bedeutung oder des gewünschten Anliegens;
+6. nur in einem kleinen Teil des Korpus, nicht in jeder Mail;
+7. keine beleidigenden, aggressiven oder rechtlich missverständlichen Fehler.
+
+Die Natürlichkeit soll primär aus echten sprachlichen Varianten entstehen.
+Absichtliche Tippfehler bleiben ein seltenes Stilmittel und dürfen nicht die
+Glaubwürdigkeit der Meldung beschädigen.
 
 ## Platzhalter (nur im Body-Fließtext)
 
@@ -107,7 +145,7 @@ dokumentiert (kein Soft-Bug).
 
 Die Regel `<4 km / <7.000 ft` besitzt `email_probability=1.0`, unterliegt aber
 weiterhin Slot-Ziel, Stundenlimit und Mindestabstand. Der restliche
-`<4 km / <10.000 ft`-Kernkorridor verwendet standardmäßig `0.4`. Ein Flug muss
+`<4 km / <10.000 ft`-Kernkorridor verwendet standardmäßig `0.8`. Ein Flug muss
 nicht als Referenzflughafen-bezogen erkannt sein.
 
 **Kein Backlog:** Bei ausgeschaltetem Master/Kanal werden fällige Auto-Mails
@@ -179,27 +217,19 @@ drücken (Spiegel: `dashboard/overview-home-schnellzugriff.yaml`).
 
 ## Config-Schlüssel (Kurz)
 
-```yaml
-# apps.yaml
-email_presence_mode: home_only   # always | home_only | away_only
-email_presence_entity: device_tracker.example_phone
-email_presence_home_states:
-  - home
-```
-
 ```json
 "email": {
   "texts_file": "email_texts.site.json",
   "sampling": {
-    "probability": 0.4,
-    "max_per_hour": 2,
+    "probability": 0.8,
+    "max_per_hour": 4,
     "minimum_gap_minutes_min": 20,
     "minimum_gap_minutes_max": 45
   },
   "presence": { "mode": "home_only", "entity": "…", "home_states": ["home"] },
   "slots": [
     { "id": "evening", "start_hour": 18, "end_hour": 21,
-      "min_emails_per_day": 1, "max_emails_per_day": 2 }
+      "min_emails_per_day": 2, "max_emails_per_day": 3 }
   ]
 }
 ```

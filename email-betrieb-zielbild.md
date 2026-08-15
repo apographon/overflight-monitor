@@ -1,7 +1,9 @@
 # Zielbild: robuster Betrieb der Overflight-Mailings
 
-**Status:** ✅ lokal umgesetzt (`260810.01`); Spec bleibt Abnahme-/Referenzdokument  
-**Stand:** 10.08.2026  
+**Status:** ✅ seit `260810.01` umgesetzt und in späteren Releases produktiv
+übernommen; Spec bleibt Abnahme-/Referenzdokument. Der vollständige
+SMTP-/Notify-End-to-End-Nachweis bleibt als `IA-008` offen.
+**Stand:** 10.08.2026; Statusabgleich 15.08.2026 (`260815.06`)
 **Zweck:** Umsetzungsauftrag und Abnahmespezifikation (Referenz)  
 **Scope:** Mailauswahl, Versand, Audit-Historie, Home-Assistant-Darstellung,
 Fehlerbehandlung, Migration und Tests. Die Erkennung der Überflüge selbst ist

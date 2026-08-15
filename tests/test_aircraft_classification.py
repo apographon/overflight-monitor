@@ -55,8 +55,8 @@ class AircraftClassificationTests(unittest.TestCase):
                 "presence": {"mode": "always"},
                 "texts_file": str(TEXTS_PATH),
                 "sampling": {
-                    "probability": 0.4,
-                    "max_per_hour": 2,
+                    "probability": 0.8,
+                    "max_per_hour": 4,
                     "minimum_gap_minutes_min": 20,
                     "minimum_gap_minutes_max": 45,
                     "selection_seed": "test",
@@ -84,7 +84,7 @@ class AircraftClassificationTests(unittest.TestCase):
                     "distance_km_lt": 4,
                     "altitude_ft_lt": 10000,
                     "email_action": "sample",
-                    "email_probability": 0.4,
+                    "email_probability": 0.8,
                 },
             ],
         }
@@ -225,6 +225,61 @@ class AircraftClassificationTests(unittest.TestCase):
         self.assertEqual(first["decision"], "send")
         self.assertEqual(flight, before_flight)
         self.assertEqual(store, before_store)
+
+    def test_sampling_defaults_are_synchronized_across_examples(self) -> None:
+        configs = {
+            name: json.loads((ENGINE_PATH.parent / name).read_text(encoding="utf-8"))
+            for name in (
+                "config.base.json",
+                "config.json.example",
+                "config.site.json.example",
+            )
+        }
+        for name, config in configs.items():
+            with self.subTest(name=name):
+                corridor_rule = next(
+                    rule
+                    for rule in config["alert_rules"]
+                    if rule["name"] == "Civil aircraft – core corridor"
+                )
+                self.assertEqual(corridor_rule["email_probability"], 0.8)
+
+        for name in ("config.base.json", "config.json.example"):
+            with self.subTest(name=name):
+                sampling = configs[name]["email"]["sampling"]
+                self.assertEqual(sampling["probability"], 0.8)
+                self.assertEqual(sampling["max_per_hour"], 4)
+                email = configs[name]["email"]
+                self.assertEqual(
+                    email["kill_switch_entity"],
+                    "input_boolean.overflight_monitor_e_mail_aktiv",
+                )
+                self.assertEqual(
+                    email["internal_communication_entity"],
+                    "input_boolean.overflight_monitor_email_dry_run",
+                )
+                self.assertEqual(
+                    email["external_communication_entity"],
+                    "input_boolean.overflight_monitor_external_communication_helper",
+                )
+                slot_ranges = {
+                    slot["id"]: (
+                        slot["min_emails_per_day"],
+                        slot["max_emails_per_day"],
+                    )
+                    for slot in configs[name]["email"]["slots"]
+                }
+                self.assertEqual(
+                    slot_ranges,
+                    {
+                        "nachtflugverbot": (0, 2),
+                        "morning": (0, 2),
+                        "day": (2, 6),
+                        "afternoon": (2, 4),
+                        "evening": (2, 3),
+                        "night": (2, 3),
+                    },
+                )
 
     def test_config_files_remain_valid_json(self) -> None:
         for name in ("config.base.json", "config.json.example", "config.site.json.example"):

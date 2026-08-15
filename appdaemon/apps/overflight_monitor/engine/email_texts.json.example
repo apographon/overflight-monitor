@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "slots": {
     "nachtflugverbot": {
       "label": "Nachtflugverbot",
@@ -183,6 +183,30 @@
           "tone": "leicht_genervt",
           "subject": "Nachtflug über Musterort – deutliche Belastung",
           "body": "Guten Abend, sehr geehrte Damen und Herren.\n\nIn der Nacht zum {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Wiederholte hörbare Abflüge über Musterort sind unzumutbar. Bitte ändern Sie die Abflugführung entsprechend.\n\nMit genervten Grüßen – und der Bitte um Abhilfe."
+        },
+        {
+          "id": "nachtflugverbot_freundlich_9",
+          "tone": "freundlich",
+          "subject": "Noch ein nächtlicher Überflug über Musterort",
+          "body": "Guten Abend,\n\nin der Nacht zum {date} war {callsign} gegen {time} über Musterort in etwa {altitude_ft} ft Höhe sehr deutlich zu hören. Vielleicht lässt sich bei der Abflugführung künftig etwas mehr Rücksicht auf den Ort nehmen. Das würde nachts wirklich helfen.\n\nVielen Dank und freundliche Grüße."
+        },
+        {
+          "id": "nachtflugverbot_neutral_9",
+          "tone": "neutral",
+          "subject": "Nächtlicher Fluglärm über Musterort",
+          "body": "Sehr geehrte Damen und Herren,\n\nam {date} wurde Musterort gegen {time} von {callsign} in ca. {altitude_ft} ft Höhe überflogen. Der Flug war in der Nacht deutlich wahrnehmbar. Bitte nehmen Sie die Meldung auf und prüfen Sie, ob eine weniger belastende Abflugroute möglich ist.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "nachtflugverbot_humorig_8",
+          "tone": "humorig",
+          "subject": "Musterort war wach – Nachtflugmeldung",
+          "body": "Guten Abend,\n\n{callsign} hat sich am {date} gegen {time} in ungefähr {altitude_ft} ft Höhe über Musterort leider recht deutlcih angekündigt. Als Wecker kam das ungelegen, und für die Nachtruhe war es zu laut. Vielleicht findet sich künftig eine leisere Linie am Ort vorbei.\n\nMit müden, aber freundlichen Grüßen."
+        },
+        {
+          "id": "nachtflugverbot_leicht_genervt_8",
+          "tone": "leicht_genervt",
+          "subject": "Erneut nachts deutlich über Musterort",
+          "body": "Sehr geehrte Damen und Herren,\n\nschon wieder war am {date} gegen {time} ein Überflug von {callsign} in ca. {altitude_ft} ft Höhe über Musterort klar zu hören. Nachts fällt so etwas besonders auf. Bitte prüfen Sie endlich eine weniger störende Abflugführung.\n\nMit inzwischen etwas genervten Grüßen."
         }
       ]
     },
@@ -368,6 +392,30 @@
           "tone": "leicht_genervt",
           "subject": "Überflug über Musterort am Morgen – deutliche Belastung",
           "body": "Guten Morgen sehr geehrte Damen und Herren.\n\nAm {date} am Morgen war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Wiederholte hörbare Abflüge über Musterort sind unzumutbar. Bitte ändern Sie die Abflugführung entsprechend.\n\nMit genervten Grüßen – und der Bitte um Abhilfe."
+        },
+        {
+          "id": "morning_freundlich_9",
+          "tone": "freundlich",
+          "subject": "Früher Überflug über Musterort",
+          "body": "Guten Morgen,\n\nam {date} war {callsign} bereits gegen {time} über Musterort in ungefähr {altitude_ft} ft Höhe gut zu hören. Ein etwas größerer Abstand zum Ort würde den Start in den Tag deutlich angenehmer machen. Bitte prüfen Sie diese Möglichkeit.\n\nVielen Dank und freundliche Grüße."
+        },
+        {
+          "id": "morning_neutral_9",
+          "tone": "neutral",
+          "subject": "Meldung zum morgendlichen Überflug",
+          "body": "Sehr geehrte Damen und Herren,\n\ngegen {time} am {date} überflog {callsign} Musterort in ca. {altitude_ft} ft Höhe. Der morgendiche Überflug war deutlich hörbar und wird hiermit gemeldet. Ich bitte um Prüfung einer weniger belastenden Abflugführung.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "morning_humorig_8",
+          "tone": "humorig",
+          "subject": "Musterort brauchte keinen zusätzlichen Wecker",
+          "body": "Guten Morgen,\n\n{callsign} war am {date} gegen {time} in rund {altitude_ft} ft Höhe über Musterort kaum zu überhören. Der Tag hatte damit seinen akustischen Weckruf schon erledigt. Vielleicht kann die Route künftig etwas ortsferner verlaufen.\n\nMit freundlichen, noch etwas verschlafenen Grüßen."
+        },
+        {
+          "id": "morning_leicht_genervt_8",
+          "tone": "leicht_genervt",
+          "subject": "Morgens erneut Fluglärm über Musterort",
+          "body": "Sehr geehrte Damen und Herren,\n\nder Überflug von {callsign} am {date} gegen {time} über Musterort war trotz etwa {altitude_ft} ft Höhe wieder deutlich zu hören. Gerade am frühen Morgen ist diese regelmäßige Belastung unnötig störend. Bitte prüfen Sie eine veränderte Abflugroute.\n\nMit leicht genervten Grüßen."
         }
       ]
     },
@@ -553,6 +601,30 @@
           "tone": "leicht_genervt",
           "subject": "Überflug über Musterort – deutliche Belastung",
           "body": "Guten Tag sehr geehrte Damen und Herren.\n\nWährend des Tages am {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Wiederholte hörbare Abflüge über Musterort sind unzumutbar. Bitte ändern Sie die Abflugführung entsprechend.\n\nMit genervten Grüßen – und der Bitte um Abhilfe."
+        },
+        {
+          "id": "day_freundlich_9",
+          "tone": "freundlich",
+          "subject": "Bitte um Prüfung eines Überflugs über Musterort",
+          "body": "Guten Tag,\n\nam {date} flog {callsign} gegen {time} in etwa {altitude_ft} ft Höhe über Musterort und war dabei deutlich hörbar. Es wäre sehr hilfreich, wenn bei der Routenplanung etwas mehr Abstand zum Ort möglich wäre. Ich bitte freundlich um Prüfung.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "day_neutral_9",
+          "tone": "neutral",
+          "subject": "Überflug am Tag über Musterort",
+          "body": "Sehr geehrte Damen und Herren,\n\nfür den {date} melde ich einen deutlich hörbaren Überflug von {callsign} gegen {time} über Musterort. Die Höhe betrug ungefähr {altitude_ft} ft. Bitte dokumentieren Sie den Vorgang und prüfen Sie mögliche Alternativen bei der Abflugführung.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "day_humorig_8",
+          "tone": "humorig",
+          "subject": "Kurzer Gruß aus der Luft über Musterort",
+          "body": "Guten Tag,\n\n{callsign} ließ am {date} gegen {time} in ca. {altitude_ft} ft Höhe einen ziemlich gut hörbaren Gruß über Musterort da. Auf diesen Programmpunkt könnten wir im Alltag gut verzichten. Eine Route mit etwas mehr Abstand wäre sehr willkommen.\n\nMit hörbaren, aber freundlichen Grüßen."
+        },
+        {
+          "id": "day_leicht_genervt_8",
+          "tone": "leicht_genervt",
+          "subject": "Wiederholt deutlich hörbarer Überflug",
+          "body": "Sehr geehrte Damen und Herren,\n\nam {date} war {callsign} gegen {time} über Musterort in rund {altitude_ft} ft Höhe widerholt deutlich zu hören. Solche Überflüge summieren sich im Tagesverlauf zu einer spürbaren Belastung. Bitte prüfen Sie ernsthaft eine ortsfernere Abflugführung.\n\nMit genervten Grüßen."
         }
       ]
     },
@@ -738,6 +810,30 @@
           "tone": "leicht_genervt",
           "subject": "Überflug über Musterort am Nachmittag – deutliche Belastung",
           "body": "Guten Tag, sehr geehrte Damen und Herren.\n\nAm {date} nachmittags war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Wiederholte hörbare Abflüge über Musterort sind unzumutbar. Bitte ändern Sie die Abflugführung entsprechend.\n\nMit genervten Grüßen – und der Bitte um Abhilfe."
+        },
+        {
+          "id": "afternoon_freundlich_9",
+          "tone": "freundlich",
+          "subject": "Nachmittäglicher Überflug über Musterort",
+          "body": "Guten Tag,\n\n{callsign} überflog Musterort am {date} gegen {time} in ungefähr {altitude_ft} ft Höhe und war dabei deutlich hörbar. Vielleicht lässt sich die Route künftig etwas weiter vom Ort wegführen. Dafür wäre ich Ihnen sehr dankbar.\n\nFreundliche Grüße."
+        },
+        {
+          "id": "afternoon_neutral_9",
+          "tone": "neutral",
+          "subject": "Fluglärmmeldung vom Nachmittag",
+          "body": "Sehr geehrte Damen und Herren,\n\nam {date} wurde gegen {time} ein Überflug von {callsign} über Musterort festgestellt. Bei einer Höhe von ca. {altitude_ft} ft war das Flugzeug deutlich zu hören. Ich bitte um Aufnahme der Meldung und Prüfung der Abflugführung.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "afternoon_humorig_8",
+          "tone": "humorig",
+          "subject": "Nachmittagsprogramm über Musterort",
+          "body": "Guten Tag,\n\nzum Nachmittagsprogramm gehörte am {date} gegen {time} leider auch {callsign} in etwa {altitude_ft} ft Höhe über Musterort. Das war vieleicht nicht so geplant, aber sehr gut hörbar. Eine leisere Streckenführung wäre eine angenehme Abwechslung.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "afternoon_leicht_genervt_8",
+          "tone": "leicht_genervt",
+          "subject": "Schon wieder Fluglärm am Nachmittag",
+          "body": "Sehr geehrte Damen und Herren,\n\n{callsign} war am {date} gegen {time} über Musterort in ca. {altitude_ft} ft Höhe erneut unüberhörbar. Die wiederkehrende Belastung am Nachmittag ist inzwischen wirklich störend. Bitte prüfen Sie eine dauerhafte Änderung der Route.\n\nMit deutlich genervten Grüßen."
         }
       ]
     },
@@ -923,6 +1019,30 @@
           "tone": "leicht_genervt",
           "subject": "Überflug über Musterort am Abend – deutliche Belastung",
           "body": "Guten Abend sehr geehrte Damen und Herren.\n\nAm {date} abends war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Wiederholte hörbare Abflüge über Musterort sind unzumutbar. Bitte ändern Sie die Abflugführung entsprechend.\n\nMit genervten Grüßen – und der Bitte um Abhilfe."
+        },
+        {
+          "id": "evening_freundlich_9",
+          "tone": "freundlich",
+          "subject": "Abendlicher Überflug – Bitte um Rücksicht",
+          "body": "Guten Abend,\n\nam {date} war {callsign} gegen {time} in ungefähr {altitude_ft} ft Höhe über Musterort deutlich zu hören. Gerade am Abend wäre etwas mehr Rüchsicht bei der Abflugführung sehr angenehm. Vielleicht ist eine Route mit größerem Abstand möglich.\n\nVielen Dank und freundliche Grüße."
+        },
+        {
+          "id": "evening_neutral_9",
+          "tone": "neutral",
+          "subject": "Meldung eines Abendflugs über Musterort",
+          "body": "Sehr geehrte Damen und Herren,\n\ngegen {time} am {date} überflog {callsign} Musterort in ca. {altitude_ft} ft Höhe. Der Überflug war am Abend klar wahrnehmbar. Bitte nehmen Sie die Meldung zur Kenntnis und prüfen Sie eine weniger belastende Streckenführung.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "evening_humorig_8",
+          "tone": "humorig",
+          "subject": "Abendunterhaltung über Musterort",
+          "body": "Guten Abend,\n\nfür die ungefragte Abendunterhaltung sorgte am {date} gegen {time} {callsign} über Musterort. Trotz einer Höhe von ungefähr {altitude_ft} ft war der Flug kaum zu überhören. Ein wenig mehr Abstand zum Ort wäre das angenehmere Programm.\n\nMit hörbaren Grüßen."
+        },
+        {
+          "id": "evening_leicht_genervt_8",
+          "tone": "leicht_genervt",
+          "subject": "Abends erneut deutlich hörbar",
+          "body": "Sehr geehrte Damen und Herren,\n\nauch am {date} war gegen {time} mit {callsign} wieder ein deutlicher Überflug über Musterort zu hören, in etwa {altitude_ft} ft Höhe. Die Abendruhe wird dadurch regelmäßig beeinträchtigt. Bitte behandeln Sie die Routenfrage nicht nur als Einzelfall.\n\nMit genervten Grüßen."
         }
       ]
     },
@@ -1108,6 +1228,30 @@
           "tone": "leicht_genervt",
           "subject": "Überflug über Musterort spätabends – deutliche Belastung",
           "body": "Guten Abend sehr geehrte Damen und Herren.\n\nSpät am {date} war ein Überflug von {callsign} gegen {time} über Musterort in einer Höhe von ca. {altitude_ft}ft deutlich hörbar. Wiederholte hörbare Abflüge über Musterort sind unzumutbar. Bitte ändern Sie die Abflugführung entsprechend.\n\nMit genervten Grüßen – und der Bitte um Abhilfe."
+        },
+        {
+          "id": "night_freundlich_9",
+          "tone": "freundlich",
+          "subject": "Später Überflug über Musterort",
+          "body": "Guten Abend,\n\nam {date} war {callsign} noch gegen {time} über Musterort in ca. {altitude_ft} ft Höhe deutlich hörbar. Zu dieser späten Zeit wäre eine etwas ortsfernere Flugroute sehr willkommen. Ich bitte freundlich um Prüfung.\n\nVielen Dank und freundliche Grüße."
+        },
+        {
+          "id": "night_neutral_9",
+          "tone": "neutral",
+          "subject": "Späte Fluglärmmeldung über Musterort",
+          "body": "Sehr geehrte Damen und Herren,\n\nfür den {date} melde ich einen späten Überflug von {callsign} gegen {time} über Musterort. Das Flugzeug war in ungefähr {altitude_ft} ft Höhe deutlich wahrnehmbar. Bitte prüfen Sie eine weniger störende Abflugführung.\n\nMit freundlichen Grüßen."
+        },
+        {
+          "id": "night_humorig_8",
+          "tone": "humorig",
+          "subject": "Später Luftverkehr statt Nachtruhe",
+          "body": "Guten Abend,\n\n{callsign} war am {date} gegen {time} in rund {altitude_ft} ft Höhe über Musterort noch bestens zu hören. Für einen Gute-Nacht-Gruß war das etwas kräftig. Vielleicht klappt es künftig mit etwas mehr Abstand zum Ort.\n\nMit müden Grüßen."
+        },
+        {
+          "id": "night_leicht_genervt_8",
+          "tone": "leicht_genervt",
+          "subject": "Spät am Abend schon wieder Fluglärm",
+          "body": "Sehr geehrte Damen und Herren,\n\nam {date} war {callsign} gegen {time} in etwa {altitude_ft} ft Höhe über Musterort mittlerweie wieder deutlich zu hören. Zu dieser Uhrzeit ist die regelmäßige Belastung besonders ärgerlich. Bitte prüfen Sie endlich eine verlässlich ortsfernere Route.\n\nMit genervten Grüßen."
         }
       ]
     }

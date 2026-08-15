@@ -1,6 +1,6 @@
 # Installation und Deployment
 
-Stand: 28.07.2026
+Stand: 15.08.2026 (`260815.06`, lokal dokumentiert; live `260815.05`)
 
 Dieses Dokument ist die einzige operative Anleitung für Build, Transport,
 Installation und Rollback. Findings und offene Weiterentwicklungen stehen in
@@ -199,6 +199,35 @@ Das freigegebene `appdaemon/`-Verzeichnis wird als versioniertes Paket per File
 Share oder SCP auf den Home-Assistant-Host übertragen. Dort wird
 `install.sh` lokal ausgeführt.
 
+Für die aktuelle Home-Assistant-App gilt dabei verbindlich:
+
+- Host-/SMB-Ziel: `/Volumes/addon_configs/a0d7b954_appdaemon`;
+- Container-Config-Root: `/config`;
+- App-Pfad im Container: `/config/apps/overflight_monitor`;
+- App-Pfad auf dem gemounteten Host:
+  `/Volumes/addon_configs/a0d7b954_appdaemon/apps/overflight_monitor`.
+
+Die alten Spiegel `/Volumes/config/apps` und `/Volumes/config/appdaemon` sind
+keine Deployment-Ziele. `apps.yaml` muss `project_dir`, `app_dir` und `config`
+unter `/config/apps/overflight_monitor` referenzieren.
+
+**Offener P1-Pfadvertrag (`IA-001`, Stand `260815.06`):** AppDaemon lädt bei
+`app_dir=/config/apps` die App-Definition aus `apps/apps.yaml`. Der Installer
+und die bisherige lokale Vorlage behandeln dagegen noch die Root-Datei
+`apps.yaml`. Auf dem Live-System existieren beide Dateien; die aktive
+`apps/apps.yaml` enthält noch alte Fach-Overrides. Bis IA-001 umgesetzt und
+getestet ist, muss jeder Preflight beide Dateien getrennt prüfen und sichern.
+Ein weiteres Deployment darf die bereinigte Root-Datei nicht als Beweis für
+die tatsächlich aktive Konfiguration werten.
+
+Der **beabsichtigte Vertrag** seit `260815.03` lautet: Die aktive `apps.yaml`
+enthält ausschließlich AppDaemon-Wiring, Notify-Services und Secrets. Polling,
+Pfade, Helper-Entities, Präsenz und alle weiteren fachlichen Parameter stehen
+in `config.base.json` plus lokaler `config.site.json`; siehe
+[config-reference.md](./config-reference.md). Alte `apps.yaml`-Overrides
+versteht der Wrapper nur noch zur Abwärtskompatibilität. Produktiv ist dieser
+Vertrag wegen IA-001 noch nicht vollständig durchgesetzt.
+
 MCP ist nicht Teil des Deployment-Wegs. Der Installer funktioniert damit ohne
 Codex, ohne verbundenen Home-Assistant-Zugriff und ohne Git auf dem Zielsystem.
 Er startet oder stoppt AppDaemon nicht selbst.
@@ -210,7 +239,8 @@ Im Projekt-Root:
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 bash -n appdaemon/install.sh
-bash appdaemon/install.sh --check --dest /config/appdaemon
+bash appdaemon/install.sh --check \
+  --dest /Volumes/addon_configs/a0d7b954_appdaemon
 ```
 
 `--check` prüft Argumente, Pflichtquellen, Python-Syntax und Beispiel-JSON
@@ -221,24 +251,37 @@ read-only. Das Ziel wird nicht angelegt oder verändert.
 Nach dem Transport auf dem Home-Assistant-Host:
 
 ```bash
-bash install.sh --dry-run --dest /config/appdaemon --release-id RELEASE_ID
+bash appdaemon/install.sh \
+  --dry-run \
+  --dest /Volumes/addon_configs/a0d7b954_appdaemon \
+  --release-id RELEASE_ID
 ```
 
 Der Dry-Run zeigt die geplanten Dateien, schreibt aber nichts.
 
-## Optionales Dashboard-Artefakt
+## Dashboard
 
-Standardmäßig verändert der Installer kein Dashboard. Ein geprüftes
-YAML-Dashboard wird nur eingebunden, wenn Quelle und Ziel gemeinsam explizit
-gesetzt sind:
+Das produktive Overflight-Dashboard verwendet Storage-Mode. Deshalb werden
+bei produktiven Installationen **keine** `--dashboard-source`- oder
+`--dashboard-target`-Parameter verwendet; Änderungen erfolgen über die
+Home-Assistant-Storage-API und werden parallel im lokalen Dashboard-Mirror
+nachgezogen.
+
+Der Installer besitzt weiterhin einen generischen YAML-Artefaktpfad für
+Test-/Sonderziele. Dieser prüft aktuell nur Pfad, Dateiendung, UTF-8,
+Nicht-Leere und NUL-Bytes, aber noch keine YAML-Syntax oder Dashboard-Struktur
+(`IA-009`). Er ist daher kein ausreichendes Freigabegate für ein produktives
+Dashboard.
+
+Ein ausschließlich lokales Testbeispiel mit gemeinsamem Config-Root:
 
 ```bash
 bash install.sh \
   --dry-run \
-  --dest /config/appdaemon \
+  --dest /tmp/overflight-config/appdaemon \
   --release-id RELEASE_ID \
-  --dashboard-source dashboard/overflight-monitor.yaml \
-  --dashboard-target /config/lovelace/overflight_monitor.yaml
+  --dashboard-source ../dashboard/overflight-monitor.yaml \
+  --dashboard-target /tmp/overflight-config/lovelace/overflight_monitor.yaml
 ```
 
 Nach erfolgreichem Dry-Run werden dieselben Dashboard-Parameter beim
@@ -306,10 +349,12 @@ External-Communication-Helper weder während noch nach dem Deployment auf `on`
 gesetzt werden. Mit nur Intern (Extern `off`) bleiben Behördenempfänger
 unberührt.
 
-Installation auf dem Home-Assistant-Host:
+Installation über den gemounteten App-Config-Pfad:
 
 ```bash
-bash install.sh --dest /config/appdaemon --release-id RELEASE_ID
+bash appdaemon/install.sh \
+  --dest /Volumes/addon_configs/a0d7b954_appdaemon \
+  --release-id RELEASE_ID
 ```
 
 Wenn ein freigegebenes YAML-Dashboard Teil desselben Releases ist, werden die
@@ -323,7 +368,8 @@ Der Installer:
 3. ersetzt Wrapper, Engine, SQLite-Modul, `__init__.py`,
    `DEPLOYED_VERSION` und generische Basis-/Example-Dateien atomar;
 4. erhält bestehende `config.site.json`, `email_texts.site.json`,
-   Legacy-`config.json`, `apps.yaml` und `data/`;
+   Legacy-`config.json`, Root-`apps.yaml` und `data/`; bis IA-001 muss die
+   aktive `apps/apps.yaml` separat gesichert und geprüft werden;
 5. seedet **niemals** Example-Dateien still als Produktiv-Site
    (`config.json` / `config.site.json` / `email_texts.site.json`);
 6. legt `apps.yaml` nur bei einer Erstinstallation aus dem generischen
@@ -338,8 +384,10 @@ Danach AppDaemon manuell starten und prüfen:
 - `sensor.overflight_monitor_active` ist verfügbar;
 - `sensor.overflight_monitor_email_guard` ist bei deaktivierter Mail oder
   Switch `off` im Zustand `blocked`;
-- dessen Attribut `delivery_mode` ist `internal` und
-  `external_policy_code` ist nicht `external_allow`;
+- dessen Attribut `delivery_mode` ist bei vollständig gesperrtem Master
+  `none`; erst bei freigegebenem Master und ausschließlich aktivem
+  Intern-Kanal ist es `internal`;
+- `external_policy_code` ist nicht `external_allow`;
 - normale Alerts erzeugen keine Beschwerde-Mail;
 - AppDaemon meldet keine Import- oder Configfehler;
 - Startlog bestätigt `SQLite-Langzeitarchiv: deaktiviert`;
@@ -356,8 +404,8 @@ Fehler nicht zum nächsten Gate gehen.
 2. Die vollständigen lokalen Tests und `install.sh --check` ausführen; Anzahl
    und Ergebnis dokumentieren.
 3. AppDaemon kontrolliert stoppen.
-4. Externes Backup von Code, `config.json`, `apps.yaml`, Archiv und optionalem
-   Dashboard erstellen.
+4. Externes Backup von Code, `config.json`, Root-`apps.yaml`, aktiver
+   `apps/apps.yaml`, Archiv und optionalem Dashboard erstellen.
 5. Vorherige `DEPLOYED_VERSION`, Archivgröße, Archiv-SHA-256 und Anzahl
    abgeschlossener Flüge erfassen. Keine Archiv-Rohdaten zurückkopieren.
 
@@ -403,7 +451,9 @@ AppDaemon starten und für 15 Minuten prüfen:
 - ADS-B-Erfolg oder sauber klassifizierter Providerfehler;
 - Providerfehler erzeugt keinen künstlichen Flugabschluss;
 - alle erwarteten Sensoren sind verfügbar;
-- E-Mail-Guard ist zunächst `blocked`, `delivery_mode=internal`;
+- E-Mail-Guard ist zunächst `blocked`, `delivery_mode=none`; erst der separate
+  interne E-Mail-Smoke in Gate 5 darf den Master kurz freigeben und
+  `delivery_mode=internal` herstellen;
 - Archiv ist weiterhin parsebar; ohne Datenänderung bleibt dessen SHA-256
   unverändert;
 - Dashboard lädt ohne fehlende Entities oder YAML-Fehler;
@@ -884,9 +934,11 @@ Bei Exit-Code `6` bleibt AppDaemon gestoppt, bis die Ursache geklärt ist.
 Bei Exit-Code `7`:
 
 1. AppDaemon gestoppt lassen;
-2. externes Backup von `/config/appdaemon/apps/overflight_monitor`
+2. externes Backup von
+   `/Volumes/addon_configs/a0d7b954_appdaemon/apps/overflight_monitor`
    wiederherstellen;
-3. bestehende `config.json`, `apps.yaml` und `data/` nicht ersetzen;
+3. bestehende `config.json`, Root-`apps.yaml`, aktive `apps/apps.yaml` und
+   `data/` nicht unkontrolliert ersetzen;
 4. Kill-Switch auf `off` belassen;
 5. Build erneut prüfen und erst danach AppDaemon starten.
 

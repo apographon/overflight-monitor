@@ -1,12 +1,21 @@
 # Overflight Monitor – Projektstatus
 
-**Stand:** 14.08.2026 (`260814.01`)
+**Stand:** 15.08.2026 (`260815.06`, lokal dokumentiert)
 **Produkt:** Overflight Monitor
 **Ziel:** Generischer Überflug-Monitor für Home Assistant
 
 ## Aktueller Stand
 
 - **Quellpfad:** nur `appdaemon/` (Root-`apps/`-Spiegel entfernt, `260804.05`)
+- **Live-Release:** `260815.05` seit 15.08.2026; Textkorpus-Version 5 und
+  externer Mailbetrieb live verifiziert. Das Audit `260815.06` hat jedoch eine
+  zweite aktive `apps/apps.yaml` mit alten Fach-Overrides gefunden; die
+  behauptete vollständige Parameterzentralisierung ist bis IA-001 nur
+  eingeschränkt bestätigt.
+- **Produktivpfad (`260815.01`):** Host
+  `/Volumes/addon_configs/a0d7b954_appdaemon`, im AppDaemon-Container
+  `/config/apps/overflight_monitor`; alte `/Volumes/config/...`-Spiegel sind
+  keine Deploy-Ziele
 - **Release-ID:** `YYMMDD.NN` in `DEPLOYED_VERSION` /
   `sensor.overflight_monitor_version` (Tabelle in [README.md](./README.md))
 - Erkennung und AppDaemon-Integration live; Auto-Mail, Intern/Extern-Kanäle,
@@ -27,8 +36,13 @@
 - **Korridorregeln:** zivile Flüge unter 7.000 ft im 4-km-Core stark gewichtet,
   restlicher Core bis 10.000 ft Stichprobe; keine Referenzflughafen-Pflicht
 - **Mail-Streuung:** sechs echte Slot-Ziele (täglich stabil zufällig),
-  20–45 Minuten gejitterter Mindestabstand und Stunden-Sicherheitsgrenze;
+  20–45 Minuten gejitterter Mindestabstand, Sampling-Wahrscheinlichkeit 0,8
+  und Stunden-Sicherheitsgrenze 4; Slot-Spannen ergeben seit `260815.02`
+  durchschnittlich 14 Meldungen pro vollständigem Tag;
   siehe [email-texte.md](./email-texte.md)
+- **Mailtexte (`260815.05`, live):** Korpus-Version 5 mit 204 Varianten,
+  34 je Slot und kontrollierter sprachlicher Variation; sechs sparsame
+  Flüchtigkeitsfehler ausschließlich im Body, durch Tests begrenzt
 - Live-Präsenz: `email_presence_mode: always` (kein Home-Only-Block)
 - Master „E-Mail aktiv“ + Extern/Intern fail-closed; Intern allein =
   Test/Protokoll (`Nur Intern:`); bei Extern zusätzlich BCC; bei Kanal aus
@@ -52,6 +66,13 @@
   gezählt, löst aber keine eigene automatische Mail aus
 - Read-only Archiv-Replay für reproduzierbare Entscheidungen ohne
   Versand, Audit oder Archivänderung
+- **Implementierungs-Audit (`260815.06`, nur lokal dokumentiert):** aktueller
+  Backlog mit Priorität, Aufwand, Gefahr, Tests, Rollback und
+  Umsetzungsreihenfolge in
+  [implementation-audit-todo.md](./implementation-audit-todo.md)
+- **Tages-Korridorkarte (`IA-014`, P2-TODO):** kein Live-Radar; geplante
+  historische Ein-Tages-Ansicht mit Start–Closest–Ende, Höhenfarben,
+  Legacy-Vollständigkeitscode und geschützter Bereitstellung
 - Arbeitsregeln: local-first + Releases/Doku bei jeder Änderung
   (`.cursor/rules/`)
 
@@ -62,18 +83,40 @@
 
 ## Nächste Schritte
 
-1. SQLite erst nach Synology-Backup-/Restore-Nachweis aktivieren
-2. Staging-SMTP / Backup-Restore für Mail-Audit-Daten betrieblich absichern
-3. Offen laut Findings: Enrichment-Queue, Archiv-Pfad-Migration, CI,
-   Neustart-Persistenz, Wrapper-Integrationstests
-   (siehe `code_review_findings.md`)
-4. Folgepaket: ADS-B `seen` / `seen_pos`
-5. Prod-Deploy von `260814.01` (lokal abgeschlossen, noch nicht deployed)
+1. **P1: aktiven `apps/apps.yaml`-Pfad korrigieren** – Installer, Tests,
+   Backup und Rollback müssen dieselbe tatsächlich geladene App-Definition
+   verwenden (`IA-001`).
+2. **P1: dokumentierten Release aus Git reproduzierbar machen** – erst nach
+   IA-001 vollständigen Stand committen und pushen (`IA-002`).
+3. **P1: zentrale Laufzeitparameter mit HA-Reglern umsetzen** – getrennte
+   Default-/Entwurfs-/Aktivwerte, ausführliche Wirkungsbeschreibung,
+   read-only Vorschau, atomare Übernahme, Reset, Persistenz und Rollback;
+   vollständiges Konzept und Abnahmekriterien:
+   [parameter-ui-todo.md](./parameter-ui-todo.md)
+4. **P1:** Restart-Persistenz und Poll-/Statistikentkopplung als getrennte
+   größere Pakete umsetzen (`IA-003`, `IA-004`).
+5. **Quick Wins:** Mail-Problemsensor reconciliieren, Dashboard-YAML wirklich
+   validieren und Fake-Hass-/CI-Grundlage ergänzen (`IA-005`, `IA-009`,
+   `IA-011`).
+6. SQLite erst nach Synology-Backup-/Restore-Nachweis aktivieren (`IA-012`).
+7. Staging-SMTP / Backup-Restore für Mail-Audit-Daten betrieblich absichern
+   (`IA-008`).
+8. Tages-Korridorkarte phasenweise beginnen: zunächst Geometriedaten
+   Start–Closest–Ende erfassen, sieben Tage prüfen, erst danach die geschützte
+   Dashboard-Darstellung bauen (`IA-014`).
+9. Folgepaket: ADS-B `seen` / `seen_pos`.
+10. Poll-Callback-Latenz: im Smoke regelmäßig 13–19 s bei
+   konfiguriertem 15-s-Intervall; funktional stabil, aber Performance-Restpunkt
 
 ## Erledigt (Auszug, lokal)
 
 | Release | Thema |
 | --- | --- |
+| `260815.06` | Dokumentationsrelease: Gesamt-Audit priorisiert und Tages-Korridorkarten-Konzept als P2-TODO ausgearbeitet; nicht deployed |
+| `260815.05` | Live: Mailtextkorpus auf 204 Varianten erweitert und Qualitätsregeln getestet |
+| `260815.03` | Fachparameter in JSON zentralisiert, Referenz ergänzt, Mailbetrieb freigegeben |
+| `260815.02` | Slot-Tagesziele auf durchschnittlich 14 verdoppelt; Höhe/Radius unverändert |
+| `260815.01` | Live: Sampling 0,8 / Stundenlimit 4; Notify-Payload- und App-Pfad-Fix + Regressionstests |
 | `260814.01` | Replay, Klassifizierung, Korridor-/Slot-Policy, Poll-Abdeckung |
 | `260810.03` | Miss-Toleranz Bootstrap/Legacy Initial-Poll |
 | `260810.02` | ADS-B-Miss-Toleranz (`exit_miss_polls`) |

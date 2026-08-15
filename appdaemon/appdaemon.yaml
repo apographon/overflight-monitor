@@ -1,5 +1,5 @@
 ---
-secrets: /config/appdaemon/secrets.yaml
+secrets: /config/secrets.yaml
 appdaemon:
   latitude: 48.17
   longitude: 11.713

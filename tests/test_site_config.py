@@ -153,6 +153,19 @@ class SiteConfigTests(unittest.TestCase):
                 self.assertIn("engine/config.site.json", text)
                 self.assertNotIn("engine/config.json\n", text)
                 self.assertNotIn("engine/config.json\r\n", text)
+                self.assertIn("/config/apps/overflight_monitor", text)
+                self.assertNotIn("/config/appdaemon/apps/overflight_monitor", text)
+                for behavior_key in (
+                    "poll_interval:",
+                    "email_kill_switch_entity:",
+                    "email_dry_run_entity:",
+                    "email_external_communication_entity:",
+                    "email_presence_mode:",
+                    "email_presence_entity:",
+                    "email_presence_home_states:",
+                    "paths:",
+                ):
+                    self.assertNotIn(behavior_key, text)
 
     def test_site_example_stays_placeholder(self) -> None:
         text = SITE_EXAMPLE.read_text(encoding="utf-8")

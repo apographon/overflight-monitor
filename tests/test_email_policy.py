@@ -112,9 +112,10 @@ class EmailPolicyTests(unittest.TestCase):
         self.assertEqual(len(service_calls), 2)
         self.assertEqual(service_calls[0][0], "notify/overflight_monitor_external")
         self.assertEqual(
-            service_calls[0][1]["target"],
+            service_calls[0][1]["data"]["target"],
             ["external-1@example.com", "external-2@example.com"],
         )
+        self.assertNotIn("target", service_calls[0][1])
         self.assertEqual(service_calls[1][0], "notify/send_message")
         self.assertEqual(service_calls[1][1]["entity_id"], "notify.test_mail")
         self.assertIn("[Protokoll Extern]", service_calls[1][1]["title"])
@@ -151,6 +152,11 @@ class EmailPolicyTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(len(service_calls), 1)
         self.assertEqual(service_calls[0][0], "notify/overflight_monitor_external")
+        self.assertEqual(
+            service_calls[0][1]["data"]["target"],
+            ["external-1@example.com", "external-2@example.com"],
+        )
+        self.assertNotIn("target", service_calls[0][1])
 
     def test_no_channel_blocks(self) -> None:
         app, service_calls, logs = self.make_app(
