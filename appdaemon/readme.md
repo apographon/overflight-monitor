@@ -2,7 +2,7 @@
 
 `appdaemon/` ist der primäre Quell- und Deploypfad für den Overflight Monitor.
 
-**Stand `260815.06`:** Der beabsichtigte Wiring-Vertrag ist in
+**Stand `260815.07`:** Der beabsichtigte Wiring-Vertrag ist in
 `../apps.yaml.example` dokumentiert. Produktiv liest AppDaemon aufgrund von
 `app_dir=/config/apps` jedoch `apps/apps.yaml`; dort bestehen noch alte
 Fach-Overrides. Diese P1-Abweichung `IA-001` ist vor dem nächsten Deployment

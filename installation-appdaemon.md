@@ -1,10 +1,10 @@
 # Installation und Deployment
 
-Stand: 15.08.2026 (`260815.06`, lokal dokumentiert; live `260815.05`)
+Stand: 15.08.2026 (`260815.07`, lokal dokumentiert; live `260815.05`)
 
 Dieses Dokument ist die einzige operative Anleitung für Build, Transport,
 Installation und Rollback. Findings und offene Weiterentwicklungen stehen in
-`code_review_findings.md`.
+`implementation-audit-todo.md`.
 
 ## DevOps-Prozessmodell
 
@@ -299,7 +299,8 @@ Das Dashboard wird:
 
 Wichtig:
 
-- Erst die Dashboard-Analyse aus `code_review_findings.md` abschließen.
+- Erst die Dashboard-Analyse aus `implementation-audit-todo.md` (Anhang /
+  historische Evidenz) abschließen.
 - Das anonymisierte Diagnose-Export nicht deployen. Aus der Analyse muss ein
   separat geprüftes Ziel-Dashboard als Build-Artefakt entstehen; es darf keine
   Secrets oder personenbezogenen Inhalte enthalten.
@@ -892,9 +893,9 @@ nicht analysierbar.
 ## Wie der Deploy-Agent neue Todos dokumentiert
 
 Alle umsetzungsrelevanten Punkte werden ausschließlich in
-`code_review_findings.md` unter
-`Deployment-Validierung – <RELEASE_ID>` ergänzt. Keine zweite Todo-Liste
-anlegen. Jedes Todo verwendet dieses Schema:
+`implementation-audit-todo.md` unter dem aktuellen Backlog bzw. bei Deploy-
+Validierung unter `Deployment-Validierung – <RELEASE_ID>` ergänzt. Keine zweite
+Todo-Liste anlegen. Jedes Todo verwendet dieses Schema:
 
 ```markdown
 - [ ] **[P0|P1|P2] Kurzer, eindeutiger Titel**

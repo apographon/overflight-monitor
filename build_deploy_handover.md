@@ -8,7 +8,7 @@ Verbindlich sind
 [installation-appdaemon.md](installation-appdaemon.md) und der konsolidierte
 Backlog
 [implementation-audit-todo.md](implementation-audit-todo.md)
-(`260815.06`).
+(`260815.07`).
 
 ## Stop-Gate
 

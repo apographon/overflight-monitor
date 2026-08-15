@@ -74,7 +74,7 @@ class RepoHygieneTests(unittest.TestCase):
         self.assertEqual(tracked, [], ".cursor/ must stay local-only:\n" + "\n".join(tracked))
 
     def test_findings_header_matches_current_git_workspace(self) -> None:
-        text = (ROOT / "code_review_findings.md").read_text(encoding="utf-8")
+        text = (ROOT / "implementation-audit-todo.md").read_text(encoding="utf-8")
         self.assertNotIn("kein `.git`-Verzeichnis", text)
         self.assertNotIn("`last_feedback` existiert nicht", text)
         self.assertIn("apographon/overflight-monitor", text)

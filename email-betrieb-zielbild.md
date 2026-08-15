@@ -3,14 +3,14 @@
 **Status:** ✅ seit `260810.01` umgesetzt und in späteren Releases produktiv
 übernommen; Spec bleibt Abnahme-/Referenzdokument. Der vollständige
 SMTP-/Notify-End-to-End-Nachweis bleibt als `IA-008` offen.
-**Stand:** 10.08.2026; Statusabgleich 15.08.2026 (`260815.06`)
+**Stand:** 10.08.2026; Statusabgleich 15.08.2026 (`260815.07`)
 **Zweck:** Umsetzungsauftrag und Abnahmespezifikation (Referenz)  
 **Scope:** Mailauswahl, Versand, Audit-Historie, Home-Assistant-Darstellung,
 Fehlerbehandlung, Migration und Tests. Die Erkennung der Überflüge selbst ist
 nicht Gegenstand dieses Pakets.
 
 Verwandte Dokumente:
-[Code-Review-Findings](./code_review_findings.md) ·
+[Implementierungs-Backlog](./implementation-audit-todo.md) ·
 [Umsetzungs-Handover](./email-betrieb-implementation-handover.md) ·
 [E-Mail-Texte](./email-texte.md) ·
 [Technikkonzept](./technikkonzept.md) ·
@@ -85,7 +85,7 @@ Umsetzung berücksichtigt werden:
 14. Auto- und manueller Pfad können ohne persistente, kanalbezogene
     Idempotenz denselben Flug parallel oder nach einem Neustart bearbeiten.
 
-Diese Liste ergänzt die offenen Punkte aus `code_review_findings.md`, besonders
+Diese Liste ergänzt die offenen Punkte aus `implementation-audit-todo.md`, besonders
 den realen SMTP-/Notify-Vertrag, die mehrdeutigen Versandzustände, die
 Idempotenz und das unbeschränkte Fehlerlogging.
 

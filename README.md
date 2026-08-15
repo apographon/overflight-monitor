@@ -58,7 +58,8 @@ Kein zweites Root-`apps/`-Spiegelverzeichnis mehr (entfernt `260804.05`).
 - [config-reference.md](./config-reference.md) — zentrale Parameter, Priorität und Wirkung
 - [parameter-ui-todo.md](./parameter-ui-todo.md) — P1-Konzept für validierte HA-Regler
 - [implementation-audit-todo.md](./implementation-audit-todo.md) — priorisierter
-  Resilienz-/Architektur-Backlog inklusive Tages-Korridorkarten-Konzept
+  Resilienz-/Architektur-Backlog, Tages-Korridorkarten-Konzept und historische
+  Review-Evidenz (Anhang)
 - [email-texte.md](./email-texte.md) — Zeitslots, Quota, Präsenz, Textstil
 - [installation-appdaemon.md](./installation-appdaemon.md)
 - [build_deploy_handover.md](./build_deploy_handover.md)
@@ -67,8 +68,8 @@ Kein zweites Root-`apps/`-Spiegelverzeichnis mehr (entfernt `260804.05`).
 ## Nutzung
 
 1. Für Änderungen immer `appdaemon/` als Ausgangspunkt nehmen.
-2. Vor technischen Änderungen die Stop-Gates und offenen Findings in
-   [code_review_findings.md](./code_review_findings.md) erfüllen.
+2. Vor technischen Änderungen die Stop-Gates und offenen TODOs in
+   [implementation-audit-todo.md](./implementation-audit-todo.md) erfüllen.
 3. Deployment ausschließlich nach
    [installation-appdaemon.md](./installation-appdaemon.md) durchführen.
 4. Site-Dateien (`config.site.json`) und `apps.yaml` nur **lokal** pflegen
@@ -95,6 +96,7 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260815.07` | Dokumentationsrelease: `code_review_findings.md` in `implementation-audit-todo.md` zusammengeführt (aktueller Backlog oben, historische Review-Evidenz als Anhang); alle Verweise und Hygiene-Tests angepasst. Noch nicht deployed. |
 | `260815.06` | Dokumentationsrelease: aktuelles Gesamt-Audit als priorisierten Implementierungs-Backlog mit Aufwand, Gefahr, Abnahme und Rollback konsolidiert; P1-Pfad-/Git-/Restart-/Poll-/SMTP-Risiken, P2-Quick-Wins und ein phasenweises P2-Konzept für eine geschützte Tages-Korridorkarte dokumentiert. Operative Anleitung, Parameterreferenz, AppDaemon-Readme und historische Handovers auf den tatsächlichen Live-/Pfadstatus abgeglichen. Noch nicht implementiert oder deployed. |
 | `260815.05` | Mailtextkorpus sprachlich geprüft und von 180 auf 204 Varianten erweitert: 34 Texte je Zeitfenster, ausgeglichene Tonlagen, zusätzliche natürliche Satzmuster und sechs kontrollierte Flüchtigkeitsfehler ausschließlich im Body; Struktur-, Platzhalter- und Sparsamkeitsregeln durch Tests gesichert. |
 | `260815.04` | Detailliertes P1-Umsetzungskonzept für zentrale, validierte Laufzeitparameter mit HA-Slidern, Wirkungsbeschreibung, Vorschau, atomarer Übernahme, Persistenz, Migration, Tests und Rollback dokumentiert; noch nicht implementiert oder deployed. |

@@ -1,6 +1,6 @@
 # Overflight Monitor – Projektstatus
 
-**Stand:** 15.08.2026 (`260815.06`, lokal dokumentiert)
+**Stand:** 15.08.2026 (`260815.07`, lokal dokumentiert)
 **Produkt:** Overflight Monitor
 **Ziel:** Generischer Überflug-Monitor für Home Assistant
 
@@ -66,9 +66,9 @@
   gezählt, löst aber keine eigene automatische Mail aus
 - Read-only Archiv-Replay für reproduzierbare Entscheidungen ohne
   Versand, Audit oder Archivänderung
-- **Implementierungs-Audit (`260815.06`, nur lokal dokumentiert):** aktueller
+- **Implementierungs-Backlog (`260815.07`, nur lokal dokumentiert):** aktueller
   Backlog mit Priorität, Aufwand, Gefahr, Tests, Rollback und
-  Umsetzungsreihenfolge in
+  Umsetzungsreihenfolge plus historische Review-Evidenz in
   [implementation-audit-todo.md](./implementation-audit-todo.md)
 - **Tages-Korridorkarte (`IA-014`, P2-TODO):** kein Live-Radar; geplante
   historische Ein-Tages-Ansicht mit Start–Closest–Ende, Höhenfarben,
@@ -112,6 +112,7 @@
 
 | Release | Thema |
 | --- | --- |
+| `260815.07` | Dokumentationsrelease: Findings und Implementierungs-Backlog in einer Datei zusammengeführt; nicht deployed |
 | `260815.06` | Dokumentationsrelease: Gesamt-Audit priorisiert und Tages-Korridorkarten-Konzept als P2-TODO ausgearbeitet; nicht deployed |
 | `260815.05` | Live: Mailtextkorpus auf 204 Varianten erweitert und Qualitätsregeln getestet |
 | `260815.03` | Fachparameter in JSON zentralisiert, Referenz ergänzt, Mailbetrieb freigegeben |

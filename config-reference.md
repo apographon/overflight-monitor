@@ -1,6 +1,6 @@
 # Overflight Monitor – zentrale Parameterreferenz
 
-**Stand:** 15.08.2026 (`260815.06`, lokal dokumentiert; live `260815.05`)
+**Stand:** 15.08.2026 (`260815.07`, lokal dokumentiert; live `260815.05`)
 
 Diese Datei ist der verbindliche Einstieg für alle veränderbaren
 Laufzeitparameter. Der beabsichtigte Vertrag bildet fachliches Verhalten

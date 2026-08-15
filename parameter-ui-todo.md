@@ -1,6 +1,6 @@
 # TODO – zentrale Laufzeitparameter mit Home-Assistant-Reglern
 
-**Stand:** 15.08.2026 (`260815.06`)  
+**Stand:** 15.08.2026 (`260815.07`)
 **Status:** Konzept / offen – nicht implementiert, nicht deployed  
 **Priorität:** P1  
 **Abhängigkeiten:** IA-001 aktiver `apps/apps.yaml`-Vertrag, IA-006
