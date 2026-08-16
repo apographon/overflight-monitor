@@ -96,6 +96,8 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260816.04` | Mailtexte: letzter verwendeter Baustein (Template-ID und öffnender Textstamm) wird für die nächste Auswahl ausgeschlossen, damit derselbe Wortlaut nicht direkt hintereinander kommt. |
+| `260816.03` | Extern-Versand per direktem SMTP (smtplib) statt HA-Notify: moderne SMTP-Entities erwarten `target` als Entity-Dict und lehnen Adresslisten ab (Websocket-Alarm); Behördenempfänger werden wieder zuverlässig bedient. IMAP-Sent bleibt danach best-effort. |
 | `260816.02` | Nach erfolgreichem Extern-Notify: IMAP-APPEND der Behördenmail in `INBOX.Sent` (gleiche Mailbox wie SMTP); Append-Fehler blockiert den Versand nicht. Regressionstests ergänzt. |
 | `260816.01` | Fix: Extern-Notify übergibt Empfänger wieder als top-level `target` an Home Assistant (vorher verschachtelt unter `data`, deshalb nur SMTP-Defaultempfänger). Extern-Helper bis zur Verifikation aus. Regressionstest ergänzt. |
 | `260815.07` | Dokumentationsrelease: `code_review_findings.md` in `implementation-audit-todo.md` zusammengeführt (aktueller Backlog oben, historische Review-Evidenz als Anhang); alle Verweise und Hygiene-Tests angepasst. Noch nicht deployed. |

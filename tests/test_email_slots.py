@@ -343,6 +343,53 @@ class EmailSlotTests(unittest.TestCase):
         self.assertTrue(store["completed"][0]["email_sent"])
         self.assertEqual(store["completed"][0]["email_status"], "submitted")
 
+    def test_pick_slot_template_skips_last_template_id(self) -> None:
+        cfg = self.config()
+        slot_id = "day"
+        templates = self.engine._slot_templates(cfg, slot_id)
+        self.assertGreaterEqual(len(templates), 2)
+        first_id = str(templates[0].get("id") or "")
+        self.assertTrue(first_id)
+        for seed in range(40):
+            picked = self.engine.pick_slot_template(
+                cfg,
+                slot_id,
+                rng=random.Random(seed),
+                exclude_template_ids=[first_id],
+            )
+            self.assertIsNotNone(picked)
+            self.assertNotEqual(str(picked.get("id") or ""), first_id)
+
+    def test_prepare_avoids_consecutive_same_body_stem(self) -> None:
+        """Shared opening paragraphs across tones must not repeat back-to-back."""
+        cfg = self.config()
+        today = date.today()
+        store: dict[str, Any] = {"completed": []}
+        previous = self.engine.prepare_slot_email(
+            cfg,
+            store,
+            self.overflight(hour=10),
+            rng=random.Random(7),
+            now_day=today,
+        )
+        self.assertEqual(previous.action, "send")
+        previous_stem = self.engine._template_body_stem(str(previous.body or ""))
+        self.assertTrue(previous_stem)
+        for seed in range(30):
+            current = self.engine.prepare_slot_email(
+                cfg,
+                store,
+                self.overflight(hour=10, minute=20 + (seed % 30)),
+                rng=random.Random(seed),
+                now_day=today,
+            )
+            self.assertEqual(current.action, "send")
+            self.assertNotEqual(current.template_id, previous.template_id)
+            current_stem = self.engine._template_body_stem(str(current.body or ""))
+            self.assertNotEqual(current_stem, previous_stem)
+            previous = current
+            previous_stem = current_stem
+
 
 if __name__ == "__main__":
     unittest.main()

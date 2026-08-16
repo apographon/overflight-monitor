@@ -1,6 +1,6 @@
 # E-Mail-Texte (Zeitslots)
 
-**Stand:** 15.08.2026 (`260815.05`, live)
+**Stand:** 16.08.2026 (`260816.04`, live)
 
 Maschinenlesbar (Git-Vorlage): `engine/email_texts.json.example`  
 Live / Site (nicht im Git): `engine/email_texts.site.json`  
@@ -28,7 +28,11 @@ umgesetzt `260810.01`)
 Pro Slot liegen seit Textkorpus-Version 5 genau 34 Varianten vor: neun
 `freundlich`, neun `neutral`, acht `humorig` und acht `leicht_genervt` —
 jeweils mit `subject` und `body`. Das sind insgesamt 204 Varianten. Subject und
-Body müssen zusammenpassen (Ton + Zeitslot).
+Body müssen zusammenpassen (Ton + Zeitslot). Die Variante wird zufällig im Slot
+gewählt; seit `260816.04` wird der zuletzt verwendete Baustein (Template-ID
+**und** öffnender Textstamm) für die nächste Auswahl ausgeschlossen, damit
+derselbe Wortlaut nicht direkt hintereinander kommt. Wenn im Slot keine
+Alternative mehr bleibt, ist eine Wiederholung weiterhin erlaubt.
 
 Die Spannen aus `260815.02` ergeben zusammen ein durchschnittliches Tagesziel
 von 14 Meldungen. Das konkrete Ziel bleibt pro Slot und Datum stabil

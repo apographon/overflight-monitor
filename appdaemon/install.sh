@@ -145,6 +145,7 @@ ENGINE_TARGET="${ENGINE_DIR}/overflight_monitor.py"
 LONG_TERM_STORAGE_TARGET="${ENGINE_DIR}/long_term_storage.py"
 EMAIL_AUDIT_TARGET="${ENGINE_DIR}/email_audit.py"
 IMAP_SENT_TARGET="${ENGINE_DIR}/imap_sent.py"
+SMTP_SEND_TARGET="${ENGINE_DIR}/smtp_send.py"
 VERSION_TARGET="${APP_DIR}/DEPLOYED_VERSION"
 CONFIG_TARGET="${ENGINE_DIR}/config.json"
 BASE_TARGET="${ENGINE_DIR}/config.base.json"
@@ -184,6 +185,7 @@ REQUIRED_SOURCES=(
   "${SRC_ENGINE}/long_term_storage.py"
   "${SRC_ENGINE}/email_audit.py"
   "${SRC_ENGINE}/imap_sent.py"
+  "${SRC_ENGINE}/smtp_send.py"
   "${EXAMPLE_CFG}"
   "${BASE_CFG}"
   "${SITE_EXAMPLE_CFG}"
@@ -219,7 +221,8 @@ if ! python3 -c \
   "${SRC_ENGINE}/overflight_monitor.py" \
   "${SRC_ENGINE}/long_term_storage.py" \
   "${SRC_ENGINE}/email_audit.py" \
-  "${SRC_ENGINE}/imap_sent.py"; then
+  "${SRC_ENGINE}/imap_sent.py" \
+  "${SRC_ENGINE}/smtp_send.py"; then
   echo "FEHLER: Python-Syntaxprüfung fehlgeschlagen" >&2
   exit 4
 fi
@@ -247,6 +250,7 @@ if [[ "${MODE}" == "dry-run" ]]; then
   echo "  ${LONG_TERM_STORAGE_TARGET}"
   echo "  ${EMAIL_AUDIT_TARGET}"
   echo "  ${IMAP_SENT_TARGET}"
+  echo "  ${SMTP_SEND_TARGET}"
   echo "  ${VERSION_TARGET} (${RELEASE_ID})"
   echo "  ${BASE_TARGET}"
   echo "  ${SITE_EXAMPLE_TARGET}"
@@ -287,6 +291,7 @@ ENGINE_EXISTED=0
 LONG_TERM_STORAGE_EXISTED=0
 EMAIL_AUDIT_EXISTED=0
 IMAP_SENT_EXISTED=0
+SMTP_SEND_EXISTED=0
 VERSION_EXISTED=0
 CONFIG_EXISTED=0
 BASE_EXISTED=0
@@ -308,6 +313,7 @@ DASHBOARD_PARENT_EXISTED=0
 [[ -e "${LONG_TERM_STORAGE_TARGET}" ]] && LONG_TERM_STORAGE_EXISTED=1
 [[ -e "${EMAIL_AUDIT_TARGET}" ]] && EMAIL_AUDIT_EXISTED=1
 [[ -e "${IMAP_SENT_TARGET}" ]] && IMAP_SENT_EXISTED=1
+[[ -e "${SMTP_SEND_TARGET}" ]] && SMTP_SEND_EXISTED=1
 [[ -e "${VERSION_TARGET}" ]] && VERSION_EXISTED=1
 [[ -e "${CONFIG_TARGET}" ]] && CONFIG_EXISTED=1
 [[ -e "${BASE_TARGET}" ]] && BASE_EXISTED=1
@@ -367,6 +373,7 @@ cp "${SRC_ENGINE}/overflight_monitor.py" "${STAGED_ENGINE}/overflight_monitor.py
 cp "${SRC_ENGINE}/long_term_storage.py" "${STAGED_ENGINE}/long_term_storage.py" || exit 5
 cp "${SRC_ENGINE}/email_audit.py" "${STAGED_ENGINE}/email_audit.py" || exit 5
 cp "${SRC_ENGINE}/imap_sent.py" "${STAGED_ENGINE}/imap_sent.py" || exit 5
+cp "${SRC_ENGINE}/smtp_send.py" "${STAGED_ENGINE}/smtp_send.py" || exit 5
 cp "${BASE_CFG}" "${STAGED_ENGINE}/config.base.json" || exit 5
 cp "${SITE_EXAMPLE_CFG}" "${STAGED_ENGINE}/config.site.json.example" || exit 5
 cp "${TEXTS_EXAMPLE}" "${STAGED_ENGINE}/email_texts.json.example" || exit 5
@@ -379,6 +386,7 @@ cmp -s "${SRC_ENGINE}/overflight_monitor.py" "${STAGED_ENGINE}/overflight_monito
 cmp -s "${SRC_ENGINE}/long_term_storage.py" "${STAGED_ENGINE}/long_term_storage.py" || exit 5
 cmp -s "${SRC_ENGINE}/email_audit.py" "${STAGED_ENGINE}/email_audit.py" || exit 5
 cmp -s "${SRC_ENGINE}/imap_sent.py" "${STAGED_ENGINE}/imap_sent.py" || exit 5
+cmp -s "${SRC_ENGINE}/smtp_send.py" "${STAGED_ENGINE}/smtp_send.py" || exit 5
 cmp -s "${BASE_CFG}" "${STAGED_ENGINE}/config.base.json" || exit 5
 cmp -s "${SITE_EXAMPLE_CFG}" "${STAGED_ENGINE}/config.site.json.example" || exit 5
 cmp -s "${TEXTS_EXAMPLE}" "${STAGED_ENGINE}/email_texts.json.example" || exit 5
@@ -402,6 +410,7 @@ backup_if_present "${ENGINE_TARGET}" "engine.py" || exit 5
 backup_if_present "${LONG_TERM_STORAGE_TARGET}" "long_term_storage.py" || exit 5
 backup_if_present "${EMAIL_AUDIT_TARGET}" "email_audit.py" || exit 5
 backup_if_present "${IMAP_SENT_TARGET}" "imap_sent.py" || exit 5
+backup_if_present "${SMTP_SEND_TARGET}" "smtp_send.py" || exit 5
 backup_if_present "${VERSION_TARGET}" "DEPLOYED_VERSION" || exit 5
 backup_if_present "${BASE_TARGET}" "config.base.json" || exit 5
 backup_if_present "${SITE_EXAMPLE_TARGET}" "config.site.json.example" || exit 5
@@ -463,6 +472,10 @@ rollback() {
     "${IMAP_SENT_EXISTED}" \
     "imap_sent.py" \
     "${IMAP_SENT_TARGET}" || failed=1
+  restore_or_remove \
+    "${SMTP_SEND_EXISTED}" \
+    "smtp_send.py" \
+    "${SMTP_SEND_TARGET}" || failed=1
   restore_or_remove "${VERSION_EXISTED}" "DEPLOYED_VERSION" "${VERSION_TARGET}" || failed=1
   restore_or_remove "${BASE_EXISTED}" "config.base.json" "${BASE_TARGET}" || failed=1
   restore_or_remove \
@@ -514,6 +527,9 @@ activate() {
   install_atomic \
     "${STAGED_ENGINE}/imap_sent.py" \
     "${IMAP_SENT_TARGET}" || return 1
+  install_atomic \
+    "${STAGED_ENGINE}/smtp_send.py" \
+    "${SMTP_SEND_TARGET}" || return 1
   [[ "${OVERFLIGHT_INSTALL_TEST_FAIL_AFTER:-}" != "engine" ]] || return 1
   install_atomic "${STAGED_APP}/DEPLOYED_VERSION" "${VERSION_TARGET}" || return 1
   install_atomic "${STAGED_ENGINE}/config.base.json" "${BASE_TARGET}" || return 1

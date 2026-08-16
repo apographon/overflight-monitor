@@ -412,7 +412,10 @@ Neue Konfigurationen verwenden dort ausschließlich:
 | `project_dir`, `app_dir`, `config` | kanonische App-/Config-Pfade |
 | `display_name`, `entity_prefix` | HA-Anzeige und Sensorpräfix |
 | `email_notify_service` | interner Notify-Service |
-| `email_external_notify_service` | externer SMTP-Notify-Service |
+| `email_external_notify_service` | Legacy-Fallback für Extern (HA-Notify); bei aktivem Direct-SMTP ungenutzt |
+| `email_smtp_enabled` | Extern per direktem SMTP (smtplib), umgeht HA-`target`-Schema |
+| `email_smtp_host` / `port` / `encryption` | SMTP-Transport (`starttls`/`tls`/`none`); Host darf auf `email_imap_host` fallen |
+| `email_imap_*` | optionales IMAP-APPEND nach erfolgreichem Extern-Versand |
 | `email_trigger_entity` | manueller „Hat gestört“-Button |
 | `opensky_client_id`, `opensky_client_secret` | Secret-Referenzen |
 

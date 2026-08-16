@@ -92,6 +92,22 @@ def _load_imap_sent_module(engine_dir: Path) -> Any:
     return module
 
 
+def _load_smtp_send_module(engine_dir: Path) -> Any:
+    module_path = engine_dir / "smtp_send.py"
+    if not module_path.is_file():
+        raise FileNotFoundError(f"SMTP-Send-Modul nicht gefunden: {module_path}")
+    spec = importlib.util.spec_from_file_location(
+        "overflight_monitor_smtp_send",
+        module_path,
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"SMTP-Send-Modul konnte nicht geladen werden: {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _find_engine_dir(app_dir: Path) -> Path:
     candidates = [
         app_dir / "engine",
@@ -232,6 +248,7 @@ class OverflightMonitor(hass.Hass):
             self.args.get("email_external_notify_service")
             or "notify.overflight_monitor_external"
         ).strip()
+        self._configure_smtp_send_from_args()
         self._configure_imap_sent_from_args()
         self.email_trigger_entity = (
             self.args.get("email_trigger_entity")
@@ -282,6 +299,7 @@ class OverflightMonitor(hass.Hass):
             f"{self.display_name} gestartet – Poll alle {poll_seconds}s, Persistenz HA "
             f"({self.archive_path}, {len(completed)} Flüge), "
             f"E-Mail-Notify: {self.email_notify_service or 'deaktiviert'}, "
+            f"SMTP-Direkt: {'an' if (self.smtp_cfg or {}).get('enabled') else 'aus'}, "
             f"IMAP-Sent: {'an' if (self.imap_sent_cfg or {}).get('enabled') else 'aus'}, "
             f"Mail-Button: {self.email_trigger_entity or 'deaktiviert'}, "
             f"Map-Slots: {self.map_slots}, "
@@ -515,8 +533,9 @@ class OverflightMonitor(hass.Hass):
             issues.append("email_disabled")
         if not self.email_notify_service:
             issues.append("internal_notify_missing")
-        if not self.email_external_notify_service:
-            issues.append("external_notify_missing")
+        smtp_ok = bool((getattr(self, "smtp_cfg", None) or {}).get("enabled"))
+        if not smtp_ok and not self.email_external_notify_service:
+            issues.append("external_transport_missing")
         try:
             texts = self.engine.load_email_texts(self.runner.config)
             if not texts:
@@ -794,7 +813,7 @@ class OverflightMonitor(hass.Hass):
             return None
         if not self.engine._email_slots(self.runner.config):
             return None
-        store = self.runner.store if enforce_quota else {"completed": []}
+        store = self.runner.store
         # Temporarily neutralize sampling when not enforced.
         config = self.runner.config
         sampling_backup = None
@@ -961,6 +980,58 @@ class OverflightMonitor(hass.Hass):
                     level="WARNING",
                 )
         return True
+
+    def _configure_smtp_send_from_args(self) -> None:
+        """Optional direct SMTP for external authority mail (preferred over HA notify)."""
+        enabled_raw = self.args.get("email_smtp_enabled")
+        if isinstance(enabled_raw, str):
+            enabled = enabled_raw.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            enabled = bool(enabled_raw)
+
+        host = str(
+            self.args.get("email_smtp_host")
+            or self.args.get("email_imap_host")
+            or ""
+        ).strip()
+        user = str(
+            self.args.get("email_smtp_user")
+            or self.args.get("email_smtp_username")
+            or self.args.get("email_imap_user")
+            or self.args.get("email_imap_username")
+            or ""
+        ).strip()
+        password = str(
+            self.args.get("email_smtp_password")
+            or self.args.get("email_imap_password")
+            or ""
+        )
+        encryption = str(self.args.get("email_smtp_encryption") or "starttls").strip().lower()
+        try:
+            port = int(self.args.get("email_smtp_port") or 587)
+        except (TypeError, ValueError):
+            port = 587
+        try:
+            timeout_seconds = float(self.args.get("email_smtp_timeout_seconds") or 30)
+        except (TypeError, ValueError):
+            timeout_seconds = 30.0
+
+        complete = bool(host and user and password)
+        self.smtp_cfg: dict[str, Any] = {
+            "enabled": bool(enabled and complete),
+            "host": host,
+            "port": port,
+            "username": user,
+            "password": password,
+            "encryption": encryption if encryption in {"starttls", "tls", "none"} else "starttls",
+            "timeout_seconds": timeout_seconds,
+        }
+        if enabled and not self.smtp_cfg["enabled"]:
+            self.log(
+                "SMTP-Direkt konfiguriert als an, aber Host/User/Passwort unvollständig — "
+                "fällt auf HA-Notify zurück",
+                level="WARNING",
+            )
 
     def _configure_imap_sent_from_args(self) -> None:
         """Optional IMAP APPEND of externally submitted mail into Sent."""
@@ -1284,7 +1355,8 @@ class OverflightMonitor(hass.Hass):
                     overflight["email_error_code"] = "recipient_missing"
                     return False
                 ext_ref = self.email_external_notify_service or "notify.overflight_monitor_external"
-                if len(ext_ref.split(".", 1)) != 2:
+                smtp_ready = bool((getattr(self, "smtp_cfg", None) or {}).get("enabled"))
+                if not smtp_ready and len(ext_ref.split(".", 1)) != 2:
                     audit.append_event(
                         mail_job_id=job_id,
                         flight_id=flight_id,
@@ -1437,17 +1509,34 @@ class OverflightMonitor(hass.Hass):
                         return False
 
                 ext_ref = self.email_external_notify_service or "notify.overflight_monitor_external"
-                ext_parts = ext_ref.split(".", 1)
-                # AppDaemon kwargs become HA service data. `target` must be a
-                # top-level field — nesting under data= makes HA ignore it and
-                # fall back to the SMTP default recipient.
-                self.call_service(
-                    f"{ext_parts[0]}/{ext_parts[1]}",
-                    title=subject,
-                    message=body,
-                    target=list(to_addrs),
-                )
-                notify_path = f"{ext_ref}:target={len(to_addrs)}"
+                smtp_cfg = getattr(self, "smtp_cfg", None) or {}
+                if smtp_cfg.get("enabled"):
+                    # Prefer direct SMTP: HA notify.entity schemas type `target` as
+                    # an entity dict and reject address lists (websocket validation).
+                    engine_dir = _find_engine_dir(self.install_dir)
+                    smtp_mod = getattr(self, "_smtp_send_mod", None)
+                    if smtp_mod is None:
+                        smtp_mod = _load_smtp_send_module(engine_dir)
+                        self._smtp_send_mod = smtp_mod
+                    notify_path = smtp_mod.send_email_smtp(
+                        smtp_cfg=smtp_cfg,
+                        from_header=str(message.get("from") or ""),
+                        to_addrs=list(to_addrs),
+                        subject=subject,
+                        body=body,
+                        reply_to=str(message.get("reply_to") or "") or None,
+                    )
+                else:
+                    # Legacy fallback: AppDaemon kwargs become HA service data.
+                    # `target` must be top-level — nesting under data= is ignored.
+                    ext_parts = ext_ref.split(".", 1)
+                    self.call_service(
+                        f"{ext_parts[0]}/{ext_parts[1]}",
+                        title=subject,
+                        message=body,
+                        target=list(to_addrs),
+                    )
+                    notify_path = f"{ext_ref}:target={len(to_addrs)}"
                 external_submitted = True
                 sent_append_detail = self._append_external_mail_to_sent(
                     message=message,

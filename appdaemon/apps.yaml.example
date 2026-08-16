@@ -15,9 +15,15 @@ overflight_monitor:
   display_name: Overflight Monitor
   entity_prefix: sensor.overflight_monitor
   email_notify_service: notify.overflight_monitor_intern
+  # Legacy fallback only; prefer direct SMTP below (HA notify target=list is rejected).
   email_external_notify_service: notify.overflight_monitor_external
   email_trigger_entity: input_button.overflight_monitor_hat_gestort
-  # Optional IMAP Sent archive after successful extern notify (same mailbox as SMTP):
+  # Direct SMTP to authority recipients (same mailbox credentials as IMAP):
+  email_smtp_enabled: true
+  email_smtp_host: smtp.example.com
+  email_smtp_port: 587
+  email_smtp_encryption: starttls
+  # Optional IMAP Sent archive after successful extern send:
   email_imap_sent_enabled: true
   email_imap_host: imap.example.com
   email_imap_port: 993

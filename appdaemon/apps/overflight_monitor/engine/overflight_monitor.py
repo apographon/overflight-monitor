@@ -928,17 +928,146 @@ def _slot_templates(
     return []
 
 
+def _template_body_stem(body: str) -> str:
+    """Normalize opening text so near-identical corpus lines can be excluded.
+
+    Uses greeting + first content *sentence*. Many variants share the same lead-in
+    (``Im Tagesverlauf am … deutlich hörbar.``) and only diverge afterwards —
+    those must not follow each other either.
+    """
+    text = str(body or "").strip()
+    if not text:
+        return ""
+    parts = [part.strip() for part in text.split("\n\n") if part.strip()]
+    if len(parts) >= 2 and len(parts[0]) < 80:
+        greeting = parts[0]
+        content = parts[1]
+    else:
+        greeting = ""
+        content = parts[0] if parts else text
+    match = re.match(r"(.+?[.!?])(?:\s|$)", content, flags=re.DOTALL)
+    first_sentence = match.group(1).strip() if match else content
+    chunk = f"{greeting} {first_sentence}".strip() if greeting else first_sentence
+    chunk = re.sub(r"\{[^}]+\}", "{}", chunk)
+    chunk = re.sub(r"\s+", " ", chunk).strip().lower()
+    return chunk
+
+
+def recent_email_text_exclusions(
+    store: dict[str, Any] | None,
+    *,
+    limit: int = 1,
+) -> tuple[list[str], list[str]]:
+    """Return recently used template ids and body stems (newest last).
+
+    Prefers the in-memory ``email_text_memory``; otherwise seeds from the newest
+    successfully sent overflights in ``store["completed"]``.
+    """
+    limit = max(1, int(limit))
+    if not isinstance(store, dict):
+        return [], []
+
+    memory = store.get("email_text_memory")
+    if isinstance(memory, dict):
+        ids = [
+            str(item).strip()
+            for item in (memory.get("last_template_ids") or [])
+            if str(item).strip()
+        ]
+        stems = [
+            str(item).strip()
+            for item in (memory.get("last_body_stems") or [])
+            if str(item).strip()
+        ]
+        if ids or stems:
+            return ids[-limit:], stems[-limit:]
+
+    ids: list[str] = []
+    stems: list[str] = []
+    for item in reversed(list(store.get("completed") or [])):
+        if not isinstance(item, dict) or not _is_successful_auto_mail(item):
+            continue
+        tid = str(item.get("email_template_id") or "").strip()
+        if tid:
+            ids.append(tid)
+        # Body is not persisted on the overflight after consume; id is enough
+        # for archive seeding. Stem exclusion relies on live memory.
+        if len(ids) >= limit:
+            break
+    ids.reverse()
+    return ids[-limit:], stems[-limit:]
+
+
+def remember_sent_email_text(
+    store: dict[str, Any] | None,
+    *,
+    template_id: str | None,
+    body: str | None,
+    limit: int = 3,
+) -> None:
+    """Record the last chosen slot text so the next pick can avoid it."""
+    if not isinstance(store, dict):
+        return
+    limit = max(1, int(limit))
+    memory = store.setdefault("email_text_memory", {})
+    if not isinstance(memory, dict):
+        memory = {}
+        store["email_text_memory"] = memory
+
+    tid = str(template_id or "").strip()
+    stem = _template_body_stem(str(body or ""))
+    ids = [
+        str(item).strip()
+        for item in (memory.get("last_template_ids") or [])
+        if str(item).strip()
+    ]
+    stems = [
+        str(item).strip()
+        for item in (memory.get("last_body_stems") or [])
+        if str(item).strip()
+    ]
+    if tid:
+        ids.append(tid)
+    if stem:
+        stems.append(stem)
+    memory["last_template_ids"] = ids[-limit:]
+    memory["last_body_stems"] = stems[-limit:]
+
+
 def pick_slot_template(
     config: dict[str, Any],
     slot_id: str,
     *,
     rng: random.Random | None = None,
+    exclude_template_ids: list[str] | tuple[str, ...] | None = None,
+    exclude_body_stems: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, Any] | None:
     templates = _slot_templates(config, slot_id)
     if not templates:
         return None
+    exclude_ids = {
+        str(item).strip()
+        for item in (exclude_template_ids or [])
+        if str(item).strip()
+    }
+    exclude_stems = {
+        str(item).strip()
+        for item in (exclude_body_stems or [])
+        if str(item).strip()
+    }
+    filtered: list[dict[str, Any]] = []
+    for template in templates:
+        tid = str(template.get("id") or "").strip()
+        stem = _template_body_stem(str(template.get("body") or ""))
+        if tid and tid in exclude_ids:
+            continue
+        if stem and stem in exclude_stems:
+            continue
+        filtered.append(template)
+    # If every variant is excluded, allow a repeat rather than failing the mail.
+    pool = filtered or list(templates)
     chooser = rng.choice if rng is not None else random.choice
-    return chooser(templates)
+    return chooser(pool)
 
 
 def overflight_email_when(overflight: dict[str, Any]) -> datetime | None:
@@ -1135,7 +1264,14 @@ def prepare_slot_email(
         # Button / non-enforced path
         disposition = "always"
 
-    template = pick_slot_template(config, slot_id, rng=rng)
+    exclude_ids, exclude_stems = recent_email_text_exclusions(store, limit=1)
+    template = pick_slot_template(
+        config,
+        slot_id,
+        rng=rng,
+        exclude_template_ids=exclude_ids,
+        exclude_body_stems=exclude_stems,
+    )
     if template is None:
         return EmailSlotDecision(
             action="skip",
@@ -1153,6 +1289,12 @@ def prepare_slot_email(
             slot_id=slot_id,
             altitude_tier=disposition,
         )
+
+    remember_sent_email_text(
+        store,
+        template_id=str(template.get("id") or "") or None,
+        body=body,
+    )
 
     reason = "selected"
     if disposition == "always":
