@@ -1,6 +1,6 @@
 # Overflight Monitor – Anforderungen
 
-**Stand:** 15.08.2026 (`260815.07`, lokal dokumentiert; live `260815.05`)
+**Stand:** 16.08.2026 (`260816.01`, lokal; Extern bis Verifikation aus; live Deploy folgt)
 **Projekt:** Überflug-Erkennung über einem konfigurierbaren Beobachtungsstandort
 **Zielplattform:** Home Assistant
 

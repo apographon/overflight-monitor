@@ -1,6 +1,6 @@
 # Overflight Monitor – Technikkonzept
 
-**Stand:** 15.08.2026 (`260815.07`, lokal dokumentiert; live `260815.05`)
+**Stand:** 16.08.2026 (`260816.01`)
 **Zielplattform:** Home Assistant mit AppDaemon
 
 ## Architektur

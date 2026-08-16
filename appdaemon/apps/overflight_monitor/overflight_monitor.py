@@ -1346,11 +1346,14 @@ class OverflightMonitor(hass.Hass):
 
                 ext_ref = self.email_external_notify_service or "notify.overflight_monitor_external"
                 ext_parts = ext_ref.split(".", 1)
+                # AppDaemon kwargs become HA service data. `target` must be a
+                # top-level field — nesting under data= makes HA ignore it and
+                # fall back to the SMTP default recipient.
                 self.call_service(
                     f"{ext_parts[0]}/{ext_parts[1]}",
                     title=subject,
                     message=body,
-                    data={"target": to_addrs},
+                    target=list(to_addrs),
                 )
                 notify_path = f"{ext_ref}:target={len(to_addrs)}"
                 external_submitted = True

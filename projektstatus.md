@@ -1,17 +1,15 @@
 # Overflight Monitor – Projektstatus
 
-**Stand:** 15.08.2026 (`260815.07`, lokal dokumentiert)
+**Stand:** 16.08.2026 (`260816.01`, lokal; Extern bis Verifikation aus)
 **Produkt:** Overflight Monitor
 **Ziel:** Generischer Überflug-Monitor für Home Assistant
 
 ## Aktueller Stand
 
 - **Quellpfad:** nur `appdaemon/` (Root-`apps/`-Spiegel entfernt, `260804.05`)
-- **Live-Release:** `260815.05` seit 15.08.2026; Textkorpus-Version 5 und
-  externer Mailbetrieb live verifiziert. Das Audit `260815.06` hat jedoch eine
-  zweite aktive `apps/apps.yaml` mit alten Fach-Overrides gefunden; die
-  behauptete vollständige Parameterzentralisierung ist bis IA-001 nur
-  eingeschränkt bestätigt.
+- **Live-Release:** `260816.01` (Notify-`target`-Fix); Extern-Helper nach
+  Empfänger-Fehlzustellung bewusst `off`, bis eine kontrollierte Testmail die
+  Behördenempfänger im SMTP-`To` nachweist. Davor live `260815.05`.
 - **Produktivpfad (`260815.01`):** Host
   `/Volumes/addon_configs/a0d7b954_appdaemon`, im AppDaemon-Container
   `/config/apps/overflight_monitor`; alte `/Volumes/config/...`-Spiegel sind
@@ -112,6 +110,7 @@
 
 | Release | Thema |
 | --- | --- |
+| `260816.01` | Fix: Extern-Notify `target` top-level; Behördenempfänger waren wegen verschachteltem `data` nicht erreicht |
 | `260815.07` | Dokumentationsrelease: Findings und Implementierungs-Backlog in einer Datei zusammengeführt; nicht deployed |
 | `260815.06` | Dokumentationsrelease: Gesamt-Audit priorisiert und Tages-Korridorkarten-Konzept als P2-TODO ausgearbeitet; nicht deployed |
 | `260815.05` | Live: Mailtextkorpus auf 204 Varianten erweitert und Qualitätsregeln getestet |

@@ -112,10 +112,10 @@ class EmailPolicyTests(unittest.TestCase):
         self.assertEqual(len(service_calls), 2)
         self.assertEqual(service_calls[0][0], "notify/overflight_monitor_external")
         self.assertEqual(
-            service_calls[0][1]["data"]["target"],
+            service_calls[0][1]["target"],
             ["external-1@example.com", "external-2@example.com"],
         )
-        self.assertNotIn("target", service_calls[0][1])
+        self.assertNotIn("data", service_calls[0][1])
         self.assertEqual(service_calls[1][0], "notify/send_message")
         self.assertEqual(service_calls[1][1]["entity_id"], "notify.test_mail")
         self.assertIn("[Protokoll Extern]", service_calls[1][1]["title"])
@@ -153,10 +153,32 @@ class EmailPolicyTests(unittest.TestCase):
         self.assertEqual(len(service_calls), 1)
         self.assertEqual(service_calls[0][0], "notify/overflight_monitor_external")
         self.assertEqual(
-            service_calls[0][1]["data"]["target"],
+            service_calls[0][1]["target"],
             ["external-1@example.com", "external-2@example.com"],
         )
-        self.assertNotIn("target", service_calls[0][1])
+        self.assertNotIn("data", service_calls[0][1])
+
+    def test_external_notify_target_is_top_level_kwarg(self) -> None:
+        """Regression: nested data={'target': ...} made HA ignore recipients.
+
+        Stronger contract coverage lives in ``test_external_notify_target.py``.
+        """
+        app, service_calls, _logs = self.make_app(
+            {
+                "input_boolean.mail_enabled": "on",
+                "input_boolean.mail_internal": "off",
+                "input_boolean.mail_external": "on",
+            }
+        )
+        ok = app._send_email_for_overflight({"icao24": "abc123", "id": "f-target"}, origin="test")
+        self.assertTrue(ok)
+        self.assertEqual(len(service_calls), 1)
+        kwargs = service_calls[0][1]
+        self.assertEqual(
+            kwargs.get("target"),
+            ["external-1@example.com", "external-2@example.com"],
+        )
+        self.assertNotIn("data", kwargs)
 
     def test_no_channel_blocks(self) -> None:
         app, service_calls, logs = self.make_app(

@@ -1,6 +1,6 @@
 # Installation und Deployment
 
-Stand: 15.08.2026 (`260815.07`, lokal dokumentiert; live `260815.05`)
+Stand: 16.08.2026 (`260816.01` live; Extern bis kontrollierter Testmail `off`)
 
 Dieses Dokument ist die einzige operative Anleitung für Build, Transport,
 Installation und Rollback. Findings und offene Weiterentwicklungen stehen in

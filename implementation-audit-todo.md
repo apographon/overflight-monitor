@@ -59,7 +59,7 @@ den aktuellen Backlog-Teil, nicht in den Anhang.
 | IA-005 | P2 | S | mittel | Mail-Problemzustand bleibt fälschlich aktiv | Quick Win |
 | IA-006 | P2 | M | mittel | vollständiges Config-Schema fehlt | vor Parameter-UI |
 | IA-007 | P2 | M | mittel | OpenSky-Enrichment kann alte Flüge verdrängen | Queue-Vertrag korrigieren |
-| IA-008 | P1 | M | hoch | SMTP-/Notify-Vertrag nicht Ende-zu-Ende bewiesen | vor weiterer Mailausweitung |
+| IA-008 | P1 | M | hoch | SMTP-/Notify-Vertrag; `target`-Bug in `260816.01` behoben, E2E-Nachweis offen | vor Re-Enable Extern |
 | IA-009 | P2 | S | mittel | Installer validiert Dashboard nicht als YAML | Quick Win |
 | IA-010 | P2 | L | hoch | Archiv liegt in internem HA-`.storage`-Pfad | kontrollierte Migration |
 | IA-011 | P2 | S–M | mittel | Wrapper-Lifecycle und CI unzureichend abgesichert | früh vor Umbauten |
@@ -345,8 +345,17 @@ Der Code kann nur die Übergabe an den Home-Assistant-Notify-Service als
 BCC-Verhalten, Fehlerantworten, doppelte Übergabe bei unklarem Transportzustand
 und tatsächliche Zustellung beim produktiven SMTP-Pfad.
 
+**Kritischer Live-Befund 16.08.2026:** Der Extern-Aufruf übergab Empfänger als
+`data={"target": [...]}`. AppDaemon reicht Kwargs 1:1 an HA durch; HA ignorierte
+das verschachtelte `target` und versandte an den SMTP-Defaultempfänger
+(Absender-Postfach). Behörden wurden nicht erreicht. Behoben in `260816.01`
+durch top-level `target=...`. Rest von IA-008 (Staging-E2E, delivered vs
+submitted) bleibt offen; Extern bleibt bis kontrollierter Testmail aus.
+
 #### TODO
 
+- [x] Produktivfehler: `target` muss top-level an `notify.*` übergeben werden
+  (`260816.01`).
 - [ ] Staging-Notify-/SMTP-Ziel mit ausschließlich synthetischen
   `@example.com`-Dokumentationswerten und lokalem echten Testpostfach festlegen.
 - [ ] Verhalten von `target`, BCC, leerer Empfängerliste und ungültigem Service
