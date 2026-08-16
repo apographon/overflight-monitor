@@ -17,5 +17,12 @@ overflight_monitor:
   email_notify_service: notify.overflight_monitor_intern
   email_external_notify_service: notify.overflight_monitor_external
   email_trigger_entity: input_button.overflight_monitor_hat_gestort
+  # Optional IMAP Sent archive after successful extern notify (same mailbox as SMTP):
+  email_imap_sent_enabled: true
+  email_imap_host: imap.example.com
+  email_imap_port: 993
+  email_imap_folder: INBOX.Sent
+  email_imap_user: !secret email_imap_user
+  email_imap_password: !secret email_imap_password
   opensky_client_id: !secret opensky_client_id
   opensky_client_secret: !secret opensky_client_secret

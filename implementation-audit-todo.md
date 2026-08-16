@@ -356,6 +356,8 @@ submitted) bleibt offen; Extern bleibt bis kontrollierter Testmail aus.
 
 - [x] Produktivfehler: `target` muss top-level an `notify.*` übergeben werden
   (`260816.01`).
+- [x] Sent-Ordner: nach erfolgreichem Extern-Notify IMAP-APPEND in
+  `INBOX.Sent` (`260816.02`); Fehler fail-open.
 - [ ] Staging-Notify-/SMTP-Ziel mit ausschließlich synthetischen
   `@example.com`-Dokumentationswerten und lokalem echten Testpostfach festlegen.
 - [ ] Verhalten von `target`, BCC, leerer Empfängerliste und ungültigem Service
@@ -367,8 +369,6 @@ submitted) bleibt offen; Extern bleibt bis kontrollierter Testmail aus.
 - [ ] Auditstatus `submitted` klar von `delivered` trennen.
 - [ ] Crash-/Restart-Test zwischen `submitting`, Serviceaufruf und
   Ergebnis-Audit durchführen.
-- [ ] Entscheidung zum Sent-Ordner dokumentieren: bewusst nicht vorhanden oder
-  kontrollierter IMAP-Append als separates P3-Paket.
 
 #### Abnahme
 
@@ -1243,23 +1243,11 @@ SQLite darf im Produktivsystem nicht aktiviert werden.
 
 ### P2 – Versendete Mails landen nicht im Sent-Ordner
 
-- [ ] **Nach erfolgreichem Versand einen expliziten Mailbox-Append für Sent Items ergänzen.**
-  - **Evidenz:** Der produktive Versandpfad in
-    [overflight_monitor.py](appdaemon/apps/overflight_monitor/overflight_monitor.py)
-    endet nach `notify/send_message` bzw. `notify.overflight_monitor_external`.
-    Danach werden nur `emails.log` und eine interne Protokollkopie geschrieben.
-    Im aktuellen Code gibt es keinen IMAP-Client, keinen Mailbox-Append und
-    keinen zweiten Schreibschritt in einen Gesendet-Ordner.
-  - **Problem:** Zugestellt ist nicht gleich serverseitig archiviert. Wenn der
-    Mailserver den Gesendet-Ordner nicht selbst pflegt, bleibt er leer, obwohl
-    die Mail angekommen ist.
-  - **Cursor-Auftrag:** Ergänze nach erfolgreicher Zustellannahme einen
-    expliziten Mailbox-Schritt für `Sent Items` oder `Gesendet`, z. B. per IMAP
-    `APPEND` auf den konfigurierten Ordner oder über eine bewusst unterstützte
-    Mailbox-/SMTP-Erweiterung.
-  - **Abnahme:** Eine Testmail erscheint beim Empfänger und zusätzlich
-    serverseitig im Gesendet-Ordner; die interne Protokollkopie ersetzt diesen
-    Schritt nicht.
+- [x] **Nach erfolgreichem Versand einen expliziten Mailbox-Append für Sent Items ergänzen.**
+  - **Status `260816.02`:** Nach erfolgreichem Extern-Notify folgt ein
+    best-effort IMAP-APPEND in `INBOX.Sent` (Netcup; gleiches Konto wie SMTP).
+    Append-Fehler markieren `sent_append=failed` im Mail-Log, blockieren den
+    Behördenversand aber nicht. Credentials nur über AppDaemon-`secrets.yaml`.
 
 ### P2 – Referenzflughafen-Heuristik ist trotz generischer Config ortsspezifisch
 

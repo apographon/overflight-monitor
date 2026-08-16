@@ -76,6 +76,22 @@ def _load_email_audit_module(engine_dir: Path) -> Any:
     return module
 
 
+def _load_imap_sent_module(engine_dir: Path) -> Any:
+    module_path = engine_dir / "imap_sent.py"
+    if not module_path.is_file():
+        raise FileNotFoundError(f"IMAP-Sent-Modul nicht gefunden: {module_path}")
+    spec = importlib.util.spec_from_file_location(
+        "overflight_monitor_imap_sent",
+        module_path,
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"IMAP-Sent-Modul konnte nicht geladen werden: {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _find_engine_dir(app_dir: Path) -> Path:
     candidates = [
         app_dir / "engine",
@@ -216,6 +232,7 @@ class OverflightMonitor(hass.Hass):
             self.args.get("email_external_notify_service")
             or "notify.overflight_monitor_external"
         ).strip()
+        self._configure_imap_sent_from_args()
         self.email_trigger_entity = (
             self.args.get("email_trigger_entity")
             or "input_button.overflight_monitor_hat_gestort"
@@ -265,6 +282,7 @@ class OverflightMonitor(hass.Hass):
             f"{self.display_name} gestartet – Poll alle {poll_seconds}s, Persistenz HA "
             f"({self.archive_path}, {len(completed)} Flüge), "
             f"E-Mail-Notify: {self.email_notify_service or 'deaktiviert'}, "
+            f"IMAP-Sent: {'an' if (self.imap_sent_cfg or {}).get('enabled') else 'aus'}, "
             f"Mail-Button: {self.email_trigger_entity or 'deaktiviert'}, "
             f"Map-Slots: {self.map_slots}, "
             f"Args: {sorted(self.args.keys())}"
@@ -944,6 +962,80 @@ class OverflightMonitor(hass.Hass):
                 )
         return True
 
+    def _configure_imap_sent_from_args(self) -> None:
+        """Optional IMAP APPEND of externally submitted mail into Sent."""
+        enabled_raw = self.args.get("email_imap_sent_enabled")
+        if isinstance(enabled_raw, str):
+            enabled = enabled_raw.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            enabled = bool(enabled_raw)
+        host = str(self.args.get("email_imap_host") or "").strip()
+        user = str(
+            self.args.get("email_imap_user")
+            or self.args.get("email_imap_username")
+            or ""
+        ).strip()
+        password = str(self.args.get("email_imap_password") or "")
+        folder = str(self.args.get("email_imap_folder") or "Sent").strip() or "Sent"
+        try:
+            port = int(self.args.get("email_imap_port") or 993)
+        except (TypeError, ValueError):
+            port = 993
+        try:
+            timeout_seconds = float(self.args.get("email_imap_timeout_seconds") or 30)
+        except (TypeError, ValueError):
+            timeout_seconds = 30.0
+        self.imap_sent_cfg: dict[str, Any] = {
+            "enabled": bool(enabled and host and user and password),
+            "host": host,
+            "port": port,
+            "username": user,
+            "password": password,
+            "folder": folder,
+            "timeout_seconds": timeout_seconds,
+        }
+        if enabled and not self.imap_sent_cfg["enabled"]:
+            self.log(
+                "IMAP-Sent konfiguriert als an, aber Host/User/Passwort unvollständig — Append bleibt aus",
+                level="WARNING",
+            )
+
+    def _append_external_mail_to_sent(
+        self,
+        *,
+        message: dict[str, Any],
+        to_addrs: list[str],
+        subject: str,
+        body: str,
+    ) -> str:
+        """Best-effort Sent-folder archive; never fails the SMTP handoff."""
+        cfg = getattr(self, "imap_sent_cfg", None)
+        if not isinstance(cfg, dict) or not cfg.get("enabled"):
+            return "sent_append=skipped"
+        try:
+            engine_dir = _find_engine_dir(self.install_dir)
+            imap_mod = getattr(self, "_imap_sent_mod", None)
+            if imap_mod is None:
+                imap_mod = _load_imap_sent_module(engine_dir)
+                self._imap_sent_mod = imap_mod
+            folder = imap_mod.append_external_mail_to_sent(
+                imap_cfg=cfg,
+                from_header=str(message.get("from") or ""),
+                to_addrs=list(to_addrs),
+                subject=subject,
+                body=body,
+                reply_to=str(message.get("reply_to") or "") or None,
+            )
+            self.log(f"IMAP-Sent Append ok → {folder} ({len(to_addrs)} Empfänger)")
+            return "sent_append=ok"
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"IMAP-Sent Append fehlgeschlagen: {exc}", level="WARNING")
+            try:
+                self.runner.error_log.write(f"imap_sent_append_failed:{type(exc).__name__}")
+            except Exception:  # noqa: BLE001
+                pass
+            return f"sent_append=failed:{type(exc).__name__}"
+
     def _call_internal_notify(self, *, subject: str, body: str) -> str:
         """Deliver via the configured internal notify service; return notify path."""
         notify_ref = self.email_notify_service
@@ -1357,6 +1449,12 @@ class OverflightMonitor(hass.Hass):
                 )
                 notify_path = f"{ext_ref}:target={len(to_addrs)}"
                 external_submitted = True
+                sent_append_detail = self._append_external_mail_to_sent(
+                    message=message,
+                    to_addrs=to_addrs,
+                    subject=subject,
+                    body=body,
+                )
                 # Keep/refresh outbox after successful handoff (also when no BCC).
                 if not need_outbox:
                     try:
@@ -1414,6 +1512,8 @@ class OverflightMonitor(hass.Hass):
                         audit.clear_outbox(job_id)
                     except Exception:  # noqa: BLE001
                         pass
+                if sent_append_detail:
+                    detail = f"{detail};{sent_append_detail}"
                 status = "ok"
         except Exception as exc:  # noqa: BLE001
             detail = f"{type(exc).__name__}:{exc}"

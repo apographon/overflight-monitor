@@ -96,6 +96,7 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260816.02` | Nach erfolgreichem Extern-Notify: IMAP-APPEND der Behördenmail in `INBOX.Sent` (gleiche Mailbox wie SMTP); Append-Fehler blockiert den Versand nicht. Regressionstests ergänzt. |
 | `260816.01` | Fix: Extern-Notify übergibt Empfänger wieder als top-level `target` an Home Assistant (vorher verschachtelt unter `data`, deshalb nur SMTP-Defaultempfänger). Extern-Helper bis zur Verifikation aus. Regressionstest ergänzt. |
 | `260815.07` | Dokumentationsrelease: `code_review_findings.md` in `implementation-audit-todo.md` zusammengeführt (aktueller Backlog oben, historische Review-Evidenz als Anhang); alle Verweise und Hygiene-Tests angepasst. Noch nicht deployed. |
 | `260815.06` | Dokumentationsrelease: aktuelles Gesamt-Audit als priorisierten Implementierungs-Backlog mit Aufwand, Gefahr, Abnahme und Rollback konsolidiert; P1-Pfad-/Git-/Restart-/Poll-/SMTP-Risiken, P2-Quick-Wins und ein phasenweises P2-Konzept für eine geschützte Tages-Korridorkarte dokumentiert. Operative Anleitung, Parameterreferenz, AppDaemon-Readme und historische Handovers auf den tatsächlichen Live-/Pfadstatus abgeglichen. Noch nicht implementiert oder deployed. |
