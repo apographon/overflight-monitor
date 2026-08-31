@@ -192,7 +192,7 @@ zusammen exakt dem Tagesziel entsprechen.
 #### Mindestabstand
 
 - **Config-Bezug:** `minimum_gap_minutes_min/max`.
-- **Default:** 20–45 Minuten.
+- **Default:** 10 Minuten.
 - **Bedienung:** gekoppelter Bereich, nicht zwei ungesicherte Einzelregler.
 - **Invariante:** Minimum darf Maximum niemals überschreiten.
 - **Mehr bedeutet:** stärkere zeitliche Entzerrung und möglicherweise weniger

@@ -127,6 +127,58 @@ class RuleEmailDispositionTests(unittest.TestCase):
             "email_sent": False,
         }
 
+    def test_core_below_6600_always_alongside_7000_sample(self) -> None:
+        cfg = self.config()
+        cfg["alert_rules"] = [
+            {
+                "name": "Civil aircraft – core below 6600 ft",
+                "distance_km_lt": 4,
+                "altitude_ft_lt": 6600,
+                "email_action": "always",
+                "email_template": "disturbed",
+            },
+            {
+                "name": "Civil aircraft – core below 7000 ft",
+                "distance_km_lt": 4,
+                "altitude_ft_lt": 7000,
+                "email_action": "sample",
+                "email_probability": 1.0,
+                "email_template": "disturbed",
+            },
+            {
+                "name": "Civil aircraft – core corridor",
+                "distance_km_lt": 4,
+                "altitude_ft_lt": 10000,
+                "email_action": "sample",
+                "email_probability": 0.8,
+                "email_template": "neutral",
+            },
+        ]
+        ov = self.overflight(altitude_ft=6200)
+        rules = self.engine.evaluate_rules(cfg, ov)
+        self.assertIn("Civil aircraft – core below 6600 ft", rules)
+        self.assertIn("Civil aircraft – core below 7000 ft", rules)
+        self.assertEqual(self.engine.resolve_email_disposition(cfg, rules), "always")
+        # Slot quota full — always rule must still send.
+        store = {
+            "completed": [
+                {
+                    "email_sent": True,
+                    "email_status": "submitted",
+                    "email_disposition": "sample",
+                    "email_slot_id": "day",
+                    "email_sent_at": ov["overflight_end"],
+                    "overflight_end": ov["overflight_end"],
+                }
+            ]
+            * 20
+        }
+        decision = self.engine.prepare_slot_email(
+            cfg, store, ov, rng=random.Random(0), rules=rules
+        )
+        self.assertEqual(decision.action, "send")
+        self.assertEqual(decision.reason, "always_rule")
+
     def test_disposition_priority_always_over_sample(self) -> None:
         cfg = self.config()
         rules = ["loud near", "corridor"]

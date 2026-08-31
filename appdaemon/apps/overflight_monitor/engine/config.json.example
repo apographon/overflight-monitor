@@ -80,8 +80,8 @@
       "probability": 0.8,
       "max_per_hour": 4,
       "max_per_slot_per_day": 2,
-      "minimum_gap_minutes_min": 20,
-      "minimum_gap_minutes_max": 45,
+      "minimum_gap_minutes_min": 10,
+      "minimum_gap_minutes_max": 10,
       "selection_seed": "overflight-monitor"
     },
     "texts_file": "email_texts.json.example",
@@ -163,6 +163,13 @@
     "snapshot_interval_hours": 24
   },
   "alert_rules": [
+    {
+      "name": "Civil aircraft – core below 6600 ft",
+      "distance_km_lt": 4,
+      "altitude_ft_lt": 6600,
+      "email_action": "always",
+      "email_template": "disturbed"
+    },
     {
       "name": "Civil aircraft – core below 7000 ft",
       "distance_km_lt": 4,

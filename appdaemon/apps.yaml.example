@@ -30,5 +30,10 @@ overflight_monitor:
   email_imap_folder: INBOX.Sent
   email_imap_user: !secret email_imap_user
   email_imap_password: !secret email_imap_password
+  # Optional: DFS receipt confirmations in INBOX → trash (every 5 min):
+  email_imap_receipt_cleanup_enabled: true
+  email_imap_receipt_cleanup_interval_seconds: 300
+  email_imap_trash_folder: INBOX.Gelöschte Objekte
+  email_imap_receipt_log: data/dfs-receipts.jsonl
   opensky_client_id: !secret opensky_client_id
   opensky_client_secret: !secret opensky_client_secret

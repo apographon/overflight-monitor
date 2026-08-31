@@ -1,6 +1,6 @@
 # Overflight Monitor – Technikkonzept
 
-**Stand:** 16.08.2026 (`260816.01`)
+**Stand:** 17.08.2026 (`260817.01`)
 **Zielplattform:** Home Assistant mit AppDaemon
 
 ## Architektur
@@ -304,7 +304,7 @@ Automatischer Versand (AppDaemon/HA) folgt der Engine-Logik:
    `allowed_business_jet`);
 8. Disposition `email_action`: **always > never > sample**; Sample mit
    Stunden-Sicherheitsgrenze 4, stabilem zufälligem Slot-Tagesziel,
-   gejittertem Mindestabstand und Standardwahrscheinlichkeit 0,8 an der
+   festem Mindestabstand (Default 10 Minuten) und Standardwahrscheinlichkeit 0,8 an der
    **Überflugzeit**; die sechs Slot-Spannen ergeben seit `260815.02`
    durchschnittlich 14 Meldungen pro vollständigem Tag — siehe
    [email-texte.md](./email-texte.md);
@@ -316,6 +316,18 @@ Automatischer Versand (AppDaemon/HA) folgt der Engine-Logik:
 
 Beim Start und beim Wiedereinschalten von Master/Kanälen wird offene
 Mail-Schuld unterdrückt (`suppressed_*`) — kein Backlog-Nachversand.
+
+#### IMAP Sent-Archiv und Receipt-Cleanup (`260816.02` / `260817.01`)
+
+Nach erfolgreichem Extern-Versand kann dieselbe Mailbox per IMAP-APPEND in
+`INBOX.Sent` gespiegelt werden (`imap_sent.py`). Append-Fehler sind fail-open.
+
+Seit `260817.01` optional: Job alle **5 Minuten** sucht **nur in INBOX** nach DFS-
+Autoantworten mit Betreff „Eingangsbestätigung“ (Absender `@dfs.de`), protokolliert
+eine heuristische Zuordnung zur zuletzt versandten externen Mail (Audit-
+`jobs.json`, Zeitfenster Default 7 Tage — keine Message-ID/In-Reply-To) und
+verschiebt die Bestätigung in den Papierkorb (`imap_inbox_receipts.py`, Log
+`data/dfs-receipts.jsonl`).
 
 #### Mail-Audit und Zustellung (`260810.01`)
 

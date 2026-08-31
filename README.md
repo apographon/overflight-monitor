@@ -96,6 +96,13 @@ Alte Slug-IDs (`2026-07-28-workspace-sync` usw.) sind hierauf umbenannt.
 
 | Release | Changelog Entry |
 | --- | --- |
+| `260831.03` | Mailtexte: Betreffzeilen für humorige/genervte Varianten auf neutrale Formulierungen umgestellt (Ton nur noch im Body). |
+| `260831.02` | Mailtexte: unpassende Betreffzeilen (`Augenzwinkern`, `am Tag`, `Erneuter …`) bereinigt; Korpus Example + Live. |
+| `260831.01` | Mail-Regel: Kernkorridor unter 6600 ft mit `email_action: always` (zusätzlich zur bestehenden 7000-ft-Sample-Regel). |
+| `260817.03` | IMAP-Receipt-Cleanup läuft am Poll-Loop (alle 5 min), weil der separate AppDaemon-Scheduler in der Praxis nicht zuverlässig feuerte. |
+| `260817.02` | Fix IMAP-Receipt-Cleanup: Papierkorb-Ordner mit Umlauten (UTF-8/IMAP ENABLE), sofortiger Erstlauf nach Start; DFS-Eingangsbestätigungen werden wieder zuverlässig verschoben. |
+| `260817.01` | IMAP-Receipt-Cleanup: DFS-„Eingangsbestätigung“ alle 5 min nur in INBOX suchen, in Papierkorb verschieben, optional heuristische Zuordnung zur zuletzt versandten externen Mail per Timestamp (JSONL-Log). |
+| `260816.05` | Sample-Mindestabstand von 20–45 min auf feste 10 min verkürzt, damit an dichten Tagen mehr Mails innerhalb der Slot-Ziele durchkommen. |
 | `260816.04` | Mailtexte: letzter verwendeter Baustein (Template-ID und öffnender Textstamm) wird für die nächste Auswahl ausgeschlossen, damit derselbe Wortlaut nicht direkt hintereinander kommt. |
 | `260816.03` | Extern-Versand per direktem SMTP (smtplib) statt HA-Notify: moderne SMTP-Entities erwarten `target` als Entity-Dict und lehnen Adresslisten ab (Websocket-Alarm); Behördenempfänger werden wieder zuverlässig bedient. IMAP-Sent bleibt danach best-effort. |
 | `260816.02` | Nach erfolgreichem Extern-Notify: IMAP-APPEND der Behördenmail in `INBOX.Sent` (gleiche Mailbox wie SMTP); Append-Fehler blockiert den Versand nicht. Regressionstests ergänzt. |

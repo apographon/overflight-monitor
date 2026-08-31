@@ -92,6 +92,26 @@ def _load_imap_sent_module(engine_dir: Path) -> Any:
     return module
 
 
+def _load_imap_inbox_receipts_module(engine_dir: Path) -> Any:
+    module_path = engine_dir / "imap_inbox_receipts.py"
+    if not module_path.is_file():
+        raise FileNotFoundError(
+            f"IMAP-Inbox-Receipts-Modul nicht gefunden: {module_path}"
+        )
+    spec = importlib.util.spec_from_file_location(
+        "overflight_monitor_imap_inbox_receipts",
+        module_path,
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(
+            f"IMAP-Inbox-Receipts-Modul konnte nicht geladen werden: {module_path}"
+        )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load_smtp_send_module(engine_dir: Path) -> Any:
     module_path = engine_dir / "smtp_send.py"
     if not module_path.is_file():
@@ -250,6 +270,7 @@ class OverflightMonitor(hass.Hass):
         ).strip()
         self._configure_smtp_send_from_args()
         self._configure_imap_sent_from_args()
+        self._configure_imap_receipt_cleanup_from_args()
         self.email_trigger_entity = (
             self.args.get("email_trigger_entity")
             or "input_button.overflight_monitor_hat_gestort"
@@ -301,6 +322,7 @@ class OverflightMonitor(hass.Hass):
             f"E-Mail-Notify: {self.email_notify_service or 'deaktiviert'}, "
             f"SMTP-Direkt: {'an' if (self.smtp_cfg or {}).get('enabled') else 'aus'}, "
             f"IMAP-Sent: {'an' if (self.imap_sent_cfg or {}).get('enabled') else 'aus'}, "
+            f"IMAP-Receipt-Cleanup: {'an' if (self.imap_receipt_cfg or {}).get('enabled') else 'aus'}, "
             f"Mail-Button: {self.email_trigger_entity or 'deaktiviert'}, "
             f"Map-Slots: {self.map_slots}, "
             f"Args: {sorted(self.args.keys())}"
@@ -324,6 +346,10 @@ class OverflightMonitor(hass.Hass):
             self._register_email_channel_listeners()
             self.run_every(self.poll, "now", poll_seconds)
             self.poll({})
+            if (self.imap_receipt_cfg or {}).get("enabled"):
+                interval = int(self.imap_receipt_cfg.get("interval_seconds") or 300)
+                # Poll-gestützter Cleanup (zuverlässiger als separater Scheduler).
+                self._last_receipt_cleanup_monotonic = time.monotonic() - float(interval)
         except Exception as exc:  # noqa: BLE001
             self.log(f"{self.display_name} initialize failed: {exc}", level="ERROR")
             try:
@@ -1070,6 +1096,148 @@ class OverflightMonitor(hass.Hass):
                 "IMAP-Sent konfiguriert als an, aber Host/User/Passwort unvollständig — Append bleibt aus",
                 level="WARNING",
             )
+
+    def _configure_imap_receipt_cleanup_from_args(self) -> None:
+        """Optional scheduled INBOX cleanup for DFS receipt confirmations."""
+        enabled_raw = self.args.get("email_imap_receipt_cleanup_enabled")
+        if isinstance(enabled_raw, str):
+            enabled = enabled_raw.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            enabled = bool(enabled_raw)
+        host = str(self.args.get("email_imap_host") or "").strip()
+        user = str(
+            self.args.get("email_imap_user")
+            or self.args.get("email_imap_username")
+            or ""
+        ).strip()
+        password = str(self.args.get("email_imap_password") or "")
+        try:
+            port = int(self.args.get("email_imap_port") or 993)
+        except (TypeError, ValueError):
+            port = 993
+        try:
+            timeout_seconds = float(self.args.get("email_imap_timeout_seconds") or 30)
+        except (TypeError, ValueError):
+            timeout_seconds = 30.0
+        try:
+            interval_seconds = int(
+                self.args.get("email_imap_receipt_cleanup_interval_seconds") or 300
+            )
+        except (TypeError, ValueError):
+            interval_seconds = 300
+        try:
+            match_hours = float(self.args.get("email_imap_receipt_match_hours") or 168)
+        except (TypeError, ValueError):
+            match_hours = 168.0
+        inbox_folder = str(
+            self.args.get("email_imap_receipt_inbox_folder") or "INBOX"
+        ).strip() or "INBOX"
+        trash_folder = str(self.args.get("email_imap_trash_folder") or "").strip()
+        log_raw = str(
+            self.args.get("email_imap_receipt_log")
+            or "data/dfs-receipts.jsonl"
+        ).strip()
+        complete = bool(host and user and password)
+        self.imap_receipt_cfg: dict[str, Any] = {
+            "enabled": bool(enabled and complete),
+            "interval_seconds": max(300, interval_seconds),
+            "imap": {
+                "enabled": True,
+                "host": host,
+                "port": port,
+                "username": user,
+                "password": password,
+                "timeout_seconds": timeout_seconds,
+            },
+            "inbox_folder": inbox_folder,
+            "trash_folder": trash_folder,
+            "match_hours": match_hours,
+            "log_path": log_raw,
+        }
+        if enabled and not self.imap_receipt_cfg["enabled"]:
+            self.log(
+                "IMAP-Receipt-Cleanup konfiguriert als an, aber Host/User/Passwort "
+                "unvollständig — bleibt aus",
+                level="WARNING",
+            )
+
+    def _resolve_receipt_log_path(self) -> Path:
+        raw = str((self.imap_receipt_cfg or {}).get("log_path") or "data/dfs-receipts.jsonl")
+        path = Path(raw)
+        if not path.is_absolute():
+            path = self.project_dir / path
+        return path
+
+    def _maybe_run_imap_receipt_cleanup(self) -> None:
+        """Run receipt cleanup on the live poll loop (interval from apps.yaml)."""
+        cfg = getattr(self, "imap_receipt_cfg", None)
+        if not isinstance(cfg, dict) or not cfg.get("enabled"):
+            return
+        try:
+            interval = float(cfg.get("interval_seconds") or 300)
+        except (TypeError, ValueError):
+            interval = 300.0
+        now = time.monotonic()
+        last = float(getattr(self, "_last_receipt_cleanup_monotonic", 0.0) or 0.0)
+        if now - last < interval:
+            return
+        self._last_receipt_cleanup_monotonic = now
+        self._run_imap_receipt_cleanup({})
+
+    def _run_imap_receipt_cleanup(self, _kwargs: dict[str, Any] | None = None) -> None:
+        """Search INBOX for DFS receipts, log heuristic matches, move to trash."""
+        cfg = getattr(self, "imap_receipt_cfg", None)
+        if not isinstance(cfg, dict) or not cfg.get("enabled"):
+            return
+        try:
+            engine_dir = _find_engine_dir(self.install_dir)
+            receipts_mod = getattr(self, "_imap_inbox_receipts_mod", None)
+            if receipts_mod is None:
+                receipts_mod = _load_imap_inbox_receipts_module(engine_dir)
+                self._imap_inbox_receipts_mod = receipts_mod
+            audit_jobs: dict[str, dict[str, Any]] = {}
+            audit = getattr(self, "email_audit", None)
+            if audit is not None and hasattr(audit, "jobs"):
+                audit_jobs = audit.jobs()
+            result = receipts_mod.process_inbox_receipts(
+                imap_cfg=dict(cfg.get("imap") or {}),
+                receipt_cfg={
+                    "inbox_folder": cfg.get("inbox_folder"),
+                    "trash_folder": cfg.get("trash_folder"),
+                    "match_hours": cfg.get("match_hours"),
+                },
+                audit_jobs=audit_jobs,
+                log_path=self._resolve_receipt_log_path(),
+            )
+            moved = int(result.get("moved") or 0)
+            candidates = int(result.get("candidates") or 0)
+            if moved:
+                self.log(
+                    f"IMAP-Receipt-Cleanup: {moved} DFS-Eingangsbestätigung(en) "
+                    f"aus INBOX → {result.get('trash_folder')}"
+                )
+                for item in result.get("processed") or []:
+                    match = item.get("match") if isinstance(item.get("match"), dict) else None
+                    if match and match.get("mail_job_id"):
+                        self.log(
+                            "IMAP-Receipt-Cleanup: heuristische Zuordnung "
+                            f"{match.get('mail_job_id')} "
+                            f"(Δ {match.get('delta_seconds')}s, "
+                            f"callsign={match.get('callsign') or '-'})"
+                        )
+            elif candidates:
+                self.log(
+                    f"IMAP-Receipt-Cleanup: {candidates} DFS-Absender-Kandidat(en), "
+                    "keine Eingangsbestätigung im Betreff"
+                )
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"IMAP-Receipt-Cleanup fehlgeschlagen: {exc}", level="WARNING")
+            try:
+                self.runner.error_log.write(
+                    f"imap_receipt_cleanup_failed:{type(exc).__name__}:{exc}"
+                )
+            except Exception:  # noqa: BLE001
+                pass
 
     def _append_external_mail_to_sent(
         self,
@@ -2830,6 +2998,7 @@ class OverflightMonitor(hass.Hass):
     def poll(self, kwargs: dict[str, Any]) -> None:
         self._publish_site_status()
         self._publish_email_ops()
+        self._maybe_run_imap_receipt_cleanup()
         stats = self.runner.poll()
         coverage = self.runner.poll_coverage_today()
         new_completed = self.runner.consume_new_completed()

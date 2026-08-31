@@ -1,6 +1,6 @@
 # E-Mail-Texte (Zeitslots)
 
-**Stand:** 16.08.2026 (`260816.04`, live)
+**Stand:** 31.08.2026 (`260831.03`, live)
 
 Maschinenlesbar (Git-Vorlage): `engine/email_texts.json.example`  
 Live / Site (nicht im Git): `engine/email_texts.site.json`  
@@ -44,8 +44,8 @@ Slot-Zuordnung über `closest_at` (sonst `overflight_end`), Zeitzone
 Das Tagesziel wird je Slot und Datum stabil pseudozufällig zwischen Minimum
 und Maximum gezogen. Es bleibt über Neustarts gleich. Zwischen zwei
 automatisch ausgewählten Sample-Mails liegt zusätzlich ein stabil gejitterter
-Mindestabstand von 20–45 Minuten. Damit entstehen weder starre Tagesquoten noch
-ein sichtbares 15-Minuten-Raster.
+Mindestabstand von 10 Minuten. Damit entstehen weder starre Tagesquoten noch
+ein zu dichtes Raster bei Burst-Überflügen.
 
 ## Briefstil
 
@@ -77,7 +77,16 @@ Flüchtigkeitsfehler im Body. Diese Varianten sind über ihre IDs in
 Rechtschreibkorrektur sie nicht versehentlich entfernt oder weitere Fehler
 unkontrolliert ergänzt.
 
-Für absichtliche Fehler gelten harte Grenzen:
+**Betreffzeilen an Behörden:** Immer sachlich und neutral — **ohne** Ton-Hinweis
+(weder humorig noch genervt noch „freundliche Meldung“). Humor und Intensität
+gehören in den Body (Anrede, Formulierung, Schluss). Keine Meta-Formulierungen
+(z. B. „mit Augenzwinkern gemeldet“), kein missverständliches „am Tag“
+(stattdessen „tagsüber“ oder Tageszeit weglassen), kein irreführendes
+„Erneuter …“, wenn der Body keinen Wiederholungsbezug hat. Für `humorig` und
+`leicht_genervt` werden dieselben neutralen Betreffzeilen wie bei den
+`neutral`-Varianten verwendet.
+
+Für absichtliche Fehler im Body gelten harte Grenzen:
 
 1. niemals im Betreff;
 2. niemals in Platzhaltern, Rufzeichen, Datum, Uhrzeit oder Höhenangabe;
@@ -227,8 +236,8 @@ drücken (Spiegel: `dashboard/overview-home-schnellzugriff.yaml`).
   "sampling": {
     "probability": 0.8,
     "max_per_hour": 4,
-    "minimum_gap_minutes_min": 20,
-    "minimum_gap_minutes_max": 45
+    "minimum_gap_minutes_min": 10,
+    "minimum_gap_minutes_max": 10
   },
   "presence": { "mode": "home_only", "entity": "…", "home_states": ["home"] },
   "slots": [

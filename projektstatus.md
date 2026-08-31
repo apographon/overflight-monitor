@@ -1,14 +1,15 @@
 # Overflight Monitor – Projektstatus
 
-**Stand:** 16.08.2026 (`260816.02`)
+**Stand:** 31.08.2026 (`260831.03`)
 **Produkt:** Overflight Monitor
 **Ziel:** Generischer Überflug-Monitor für Home Assistant
 
 ## Aktueller Stand
 
 - **Quellpfad:** nur `appdaemon/` (Root-`apps/`-Spiegel entfernt, `260804.05`)
-- **Live-Release:** `260816.02` (IMAP-Sent-Append nach Extern-Notify; Target-Fix
-  `260816.01`). Extern wieder `on` nach kontrollierter Nachmeldung.
+- **Live-Release:** `260831.03` (Mail-Betreffzeilen neutral; vorher `260831.01`
+  6600-ft-`always`-Regel, `260817.03` DFS-Receipt-Cleanup am Poll-Loop,
+  `260816.05` Sample-Mindestabstand 10 min)
 - **Produktivpfad (`260815.01`):** Host
   `/Volumes/addon_configs/a0d7b954_appdaemon`, im AppDaemon-Container
   `/config/apps/overflight_monitor`; alte `/Volumes/config/...`-Spiegel sind
@@ -30,16 +31,21 @@
 - **Auto-Mail-Klassifizierung (`260814.01`)** fail-closed: Airliner und
   Business-Flugzeuge erlaubt; Kleinflugzeug, Hubschrauber, Segler, Militär und
   unbekannte Typen werden archiviert, aber nicht automatisch versendet
-- **Korridorregeln:** zivile Flüge unter 7.000 ft im 4-km-Core stark gewichtet,
-  restlicher Core bis 10.000 ft Stichprobe; keine Referenzflughafen-Pflicht
+- **Korridorregeln:** zivile Flüge unter 6.600 ft im 4-km-Core mit
+  `email_action: always` (`260831.01`); unter 7.000 ft weiterhin Sample mit
+  `email_probability: 1.0`; restlicher Core bis 10.000 ft Stichprobe; keine
+  Referenzflughafen-Pflicht
 - **Mail-Streuung:** sechs echte Slot-Ziele (täglich stabil zufällig),
-  20–45 Minuten gejitterter Mindestabstand, Sampling-Wahrscheinlichkeit 0,8
+  10 Minuten Mindestabstand, Sampling-Wahrscheinlichkeit 0,8
   und Stunden-Sicherheitsgrenze 4; Slot-Spannen ergeben seit `260815.02`
   durchschnittlich 14 Meldungen pro vollständigem Tag;
   siehe [email-texte.md](./email-texte.md)
-- **Mailtexte (`260815.05`, live):** Korpus-Version 5 mit 204 Varianten,
-  34 je Slot und kontrollierter sprachlicher Variation; sechs sparsame
+- **Mailtexte (`260831.03`, live):** Korpus-Version 5 mit 204 Varianten;
+  Betreffzeilen sachlich/neutral (Ton nur im Body); sechs sparsame
   Flüchtigkeitsfehler ausschließlich im Body, durch Tests begrenzt
+- **DFS-Eingangsbestätigungen (`260817.01`–`.03`):** INBOX-Cleanup alle 5 min
+  am Poll-Loop, Papierkorb mit Umlaut-Unterstützung, JSONL-Log
+  (`imap_inbox_receipts.py`)
 - Live-Präsenz: `email_presence_mode: always` (kein Home-Only-Block)
 - Master „E-Mail aktiv“ + Extern/Intern fail-closed; Intern allein =
   Test/Protokoll (`Nur Intern:`); bei Extern zusätzlich BCC; bei Kanal aus

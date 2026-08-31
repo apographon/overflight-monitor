@@ -795,8 +795,8 @@ def sample_minimum_gap_minutes(
 ) -> int:
     sampling = _email_sampling_config(config)
     try:
-        minimum = max(0, int(sampling.get("minimum_gap_minutes_min", 20)))
-        maximum = max(minimum, int(sampling.get("minimum_gap_minutes_max", 45)))
+        minimum = max(0, int(sampling.get("minimum_gap_minutes_min", 10)))
+        maximum = max(minimum, int(sampling.get("minimum_gap_minutes_max", 10)))
     except (TypeError, ValueError):
         minimum, maximum = 20, 45
     seed = str(sampling.get("selection_seed") or "overflight-monitor")

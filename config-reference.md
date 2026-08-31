@@ -69,7 +69,7 @@ Für einen Flug werden die folgenden Gates in dieser Reihenfolge geprüft:
 | `email.sampling.max_per_hour` | `4` | maximales Sample-Kontingent pro Stunde |
 | `email.slots[].min_emails_per_day` | slotabhängig | Untergrenze des stabilen Tagesziels |
 | `email.slots[].max_emails_per_day` | slotabhängig | Obergrenze des stabilen Tagesziels |
-| `email.sampling.minimum_gap_minutes_min/max` | `20` / `45` | stabil gejitterter Mindestabstand |
+| `email.sampling.minimum_gap_minutes_min/max` | `10` / `10` | Mindestabstand zwischen Sample-Mails |
 | `email.sampling.selection_seed` | `overflight-monitor` | stabile Auswahl von Tagesziel und Mindestabstand |
 
 Die sechs aktuellen Slot-Spannen `0–2`, `0–2`, `2–6`, `2–4`, `2–3`, `2–3`
@@ -288,8 +288,8 @@ werden. Fachliche Präsenzparameter gehören seit `260815.03` in JSON, nicht in
 | `email.sampling.probability` | Zahl / `0.8` | Fallback-Wahrscheinlichkeit von 0 bis 1. Regelwerte haben Vorrang; bei mehreren passenden Sample-Regeln gilt der höchste Regelwert. |
 | `email.sampling.max_per_hour` | Ganzzahl / `4` | Stunden-Sicherheitsgrenze für `sample`; erhöht allein nicht das Tagesziel. |
 | `email.sampling.max_per_slot_per_day` | Ganzzahl / `2` | Kompatibilitäts-Fallback, wenn ein Slot kein eigenes Maximum besitzt. |
-| `email.sampling.minimum_gap_minutes_min` | Ganzzahl / `20` | Untergrenze des stabil gejitterten Mindestabstands. |
-| `email.sampling.minimum_gap_minutes_max` | Ganzzahl / `45` | Obergrenze des Mindestabstands; muss mindestens so groß wie das Minimum sein. |
+| `email.sampling.minimum_gap_minutes_min` | Ganzzahl / `10` | Untergrenze des Mindestabstands. |
+| `email.sampling.minimum_gap_minutes_max` | Ganzzahl / `10` | Obergrenze des Mindestabstands; muss mindestens so groß wie das Minimum sein. |
 | `email.sampling.selection_seed` | Text / `overflight-monitor` | Stabilisiert Tagesziel und Abstand. Eine Änderung mischt die Auswahl neu und ist daher fachlich relevant. |
 
 Die Reihenfolge ist Stundenlimit → Slot-Tagesziel → Mindestabstand →
@@ -350,6 +350,10 @@ gesamte Basisliste.
 | `email_action` | Enum | `never`, `sample` oder `always`; Priorität `always > never > sample`. |
 | `email_probability` | Zahl 0–1 | Wahrscheinlichkeit bei `sample`; stärkster passender Regelwert gewinnt. |
 | `email_template` | Text | Fallback-Textvariante. |
+
+Beispiel (zwei Regeln für tiefe Flüge): Unter 6600 ft `always` (ohne Slot-/Stunden-Quote);
+darunter bis 7000 ft weiterhin `sample` mit `email_probability: 1.0` für Flüge, die nur diese
+Regel treffen (6600–6999 ft). Bei Mehrfachtreffer gilt `always` > `never` > `sample`.
 
 `always` umgeht Sampling-Stundenlimit, Slot-Ziel, Mindestabstand und
 Wahrscheinlichkeit. `sample` mit `email_probability=1.0` umgeht diese Quoten
@@ -416,6 +420,10 @@ Neue Konfigurationen verwenden dort ausschließlich:
 | `email_smtp_enabled` | Extern per direktem SMTP (smtplib), umgeht HA-`target`-Schema |
 | `email_smtp_host` / `port` / `encryption` | SMTP-Transport (`starttls`/`tls`/`none`); Host darf auf `email_imap_host` fallen |
 | `email_imap_*` | optionales IMAP-APPEND nach erfolgreichem Extern-Versand |
+| `email_imap_receipt_cleanup_enabled` | regelmäßige INBOX-Suche nach DFS-„Eingangsbestätigung“, Verschieben in Papierkorb, JSONL-Log mit heuristischer Zuordnung zur letzten externen Mail |
+| `email_imap_receipt_cleanup_interval_seconds` | Intervall in Sekunden (Minimum 300, Default 300 = 5 min) |
+| `email_imap_trash_folder` | Papierkorb-Ordner (leer = Server-\\Trash auto) |
+| `email_imap_receipt_log` | JSONL-Protokoll relativ zu `project_dir` (Default `data/dfs-receipts.jsonl`) |
 | `email_trigger_entity` | manueller „Hat gestört“-Button |
 | `opensky_client_id`, `opensky_client_secret` | Secret-Referenzen |
 
